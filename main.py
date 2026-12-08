@@ -27,6 +27,7 @@ from routes import router
 
 
 APP_PATH = Path(__file__).parent / "app.html"
+NETFLIX_PATH = Path(__file__).parent / "netflix.html"
 DASHBOARD_PATH = Path(__file__).parent / "api_dashboard.html"
 WATCH_PATH = Path(__file__).parent / "watch.html"
 
@@ -133,7 +134,15 @@ def _serve_html(path: Path) -> HTMLResponse:
 
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
 @app.get("/app", response_class=HTMLResponse, include_in_schema=False)
+async def netflix_ui():
+    """New Netflix-style homepage (default since v3.1)."""
+    return _serve_html(NETFLIX_PATH)
+
+
+@app.get("/classic", response_class=HTMLResponse, include_in_schema=False)
+@app.get("/classic/", response_class=HTMLResponse, include_in_schema=False)
 async def app_ui():
+    """Legacy single-page app (pre-Netflix UI)."""
     return _serve_html(APP_PATH)
 
 

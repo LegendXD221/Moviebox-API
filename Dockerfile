@@ -12,9 +12,9 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY main.py config.py state.py providers.py upstream.py helpers.py env_loader.py ./
+COPY main.py config.py state.py providers.py upstream.py helpers.py env_loader.py cache_http.py ./
 COPY routes/ ./routes/
-COPY app.html watch.html api_dashboard.html ./
+COPY app.html netflix.html watch.html api_dashboard.html ./
 
 RUN useradd --create-home --shell /usr/sbin/nologin --uid 10001 app \
     && chown -R app:app /app

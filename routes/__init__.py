@@ -1,5 +1,5 @@
 from fastapi import APIRouter
-from . import providers, home, catalog, search, stream, diagnostics
+from . import providers, home, catalog, search, stream, diagnostics, images
 
 router = APIRouter()
 for _r in (
@@ -9,5 +9,6 @@ for _r in (
     search.router,
     stream.router,
     diagnostics.router,
+    images.router,
 ):
     router.include_router(_r)

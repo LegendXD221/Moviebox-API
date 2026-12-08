@@ -19,7 +19,7 @@ No scraping. No HTML parsing. No headless browser. It talks the exact same priva
 
 Every route proxies upstream on demand. The only in-process state is the token cache, player-domain cache, home-feed cache (10-minute TTL), stream-resolution cache (2-minute TTL), detail cache (5-minute), search cache (90s), caption cache (10-minute), and the provider circuit-breaker registry. Kill the process and all of it evaporates.
 
-**Version 3.0.0** — speed rewrite. Same stateless design, but every layer is faster: HTTP/2 upstream, bigger keep-alive pool, GZip + orjson responses, 1 MB proxy chunks, longer cache TTLs, and a new dedicated high-performance player at `/watch`.
+**Version 3.1.0** — Netflix-style homepage + ETag/conditional requests + image proxy. The default `/` is now a Netflix-style browse experience (hero carousel, category rows, Top 10, continue watching, my list, hover previews). The legacy SPA moves to `/classic`. Every catalog endpoint ships an ETag with `stale-while-revalidate` so repeat visits paint instantly from cache and revalidate in the background. Poster images are proxied through `/api/img` with disk caching + optional resizing (6× smaller thumbnails).
 
 ---
 
@@ -55,10 +55,11 @@ pip install -r requirements.txt
 python main.py
 ```
 
-Server boots on `http://127.0.0.1:8000`. Four entry points:
+Server boots on `http://127.0.0.1:8000`. Five entry points:
 
-- `http://127.0.0.1:8000/` — the app (hero carousel, catalog, player, bookmarks, history)
+- `http://127.0.0.1:8000/` — Netflix-style homepage (hero carousel, category rows, Top 10, continue watching, my list, hover previews)
 - `http://127.0.0.1:8000/watch` — dedicated high-performance streaming player (see below)
+- `http://127.0.0.1:8000/classic` — legacy single-page app (pre-Netflix UI)
 - `http://127.0.0.1:8000/dashboard` — operator console (provider health, diagnostics, live stream debug)
 - `http://127.0.0.1:8000/docs` — Swagger UI
 
@@ -96,15 +97,16 @@ Requires Python 3.10+ (union type syntax in the codebase).
 
 ### Home & browse
 
-| Method | Path                | Purpose                           |
-| ------ | ------------------- | --------------------------------- |
-| `GET`  | `/home`             | Featured sections and banners     |
-| `GET`  | `/home/all`         | Flattened deduped feed            |
-| `GET`  | `/sections`         | List every home section           |
-| `GET`  | `/browse/{section}` | Direct access to any home section |
-| `GET`  | `/movies`           | Home-fallback catalog for movies  |
-| `GET`  | `/tv-series`        | Home-fallback catalog for TV      |
-| `GET`  | `/animation`        | Home-fallback catalog for anime   |
+| Method | Path                | Purpose                                            |
+| ------ | ------------------- | -------------------------------------------------- |
+| `GET`  | `/home`             | Featured sections and banners (ETag, SWR)          |
+| `GET`  | `/home/netflix`     | Netflix-shaped payload: hero + rows + top10        |
+| `GET`  | `/home/all`         | Flattened deduped feed (ETag, SWR)                 |
+| `GET`  | `/sections`         | List every home section (ETag, SWR)                |
+| `GET`  | `/browse/{section}` | Direct access to any home section (ETag, SWR)      |
+| `GET`  | `/movies`           | Home-fallback catalog for movies                   |
+| `GET`  | `/tv-series`        | Home-fallback catalog for TV                       |
+| `GET`  | `/animation`        | Home-fallback catalog for anime                    |
 
 ### Search & metadata
 
@@ -123,6 +125,7 @@ Requires Python 3.10+ (union type syntax in the codebase).
 | `GET`  | `/api/stream/{subject_id}/proxy`            | Range-aware MP4 passthrough (1 MB chunks)     |
 | `GET`  | `/api/stream/{subject_id}/captions`         | Subtitle list                                 |
 | `GET`  | `/api/stream/{subject_id}/subtitles/{lang}` | SRT → VTT inline                              |
+| `GET`  | `/api/img?url=...&w=200&h=300`              | Image proxy with disk cache + optional resize |
 
 ### Providers
 
@@ -270,7 +273,7 @@ Live provider state:
 
 ---
 
-## Frontend at `/`
+## Legacy frontend at `/classic`
 
 Single-file vanilla JS, no build step, no dependencies. Served by the same FastAPI process.
 
@@ -322,6 +325,44 @@ Bookmarks and history follow the browser, not the account. Move to a different b
 | `f`           | Fullscreen                     |
 | `m`           | Mute                           |
 | `Esc`         | Close player / exit fullscreen |
+
+---
+
+## Netflix-style homepage at `/`
+
+The default entry point since v3.1. A Netflix-inspired browse experience driven entirely by the API. Single-file vanilla JS, no build step.
+
+**Boot flow:**
+1. Browser fetches `/home/netflix` (one round-trip, ETag-cached).
+2. The payload is pre-shaped: `hero[]`, `rows[]`, `top10[]` — the client does zero shaping work.
+3. Each poster URL is rewritten to `/api/img?url=...&w=240` (200 px thumbnails, ~6× smaller than the original 600×900 poster, disk-cached for a day).
+4. Hero backdrops go through `/api/img?url=...&w=1280`.
+
+**UI features:**
+- **Hero carousel** — full-bleed backdrop with Ken Burns zoom, auto-rotates every 8 s, dot indicators, Play + More Info buttons.
+- **Top 10 row** — the iconic Netflix numbered row, with giant outlined numerals on the left of each poster.
+- **Category rows** — every `SUBJECTS_*` section from the home feed becomes a horizontal scroller with arrow navigation, smooth scroll-snap, and lazy-loaded posters.
+- **Continue Watching** — built from `localStorage` history; shows a red progress bar on each card. Click resumes at the saved position.
+- **My List** — built from `localStorage` bookmarks; click the `+` icon on any card to add or remove.
+- **Hover preview cards** — desktop only (matches `(hover: hover)`). On hover, a 320 px preview card pops up with the title, Play button, Add-to-My-List button, match %, and a synopsis fetched lazily from `/detail/{slug}`.
+- **Sticky header** — transparent over the hero, becomes a blurred solid bar on scroll. Nav tabs (Home / Movies / TV Shows / Animation / Classic UI) load catalog rows in place.
+- **Search** — `/` keyboard shortcut focuses the search box; typeahead hits `/search` after a 350 ms debounce; results replace the rows in place.
+- **Mobile responsive** — card sizes, hero height, hover previews, and nav adapt down to phone widths.
+
+**Persistence (browser `localStorage`):**
+
+| Key            | Contents                                          |
+| -------------- | ------------------------------------------------- |
+| `mb.bookmarks` | My List `{ slug: { ..., saved_at } }`             |
+| `mb.history`   | Watch progress `{ "slug\|sN\|eM": { ..., pos } }` |
+
+**Performance:**
+- ETag + `Cache-Control: max-age=600, stale-while-revalidate=60` on `/home/netflix` — repeat visits paint from cache instantly and revalidate in the background.
+- Posters are served with `Cache-Control: public, max-age=86400, immutable` from the on-disk image cache; second view of any card is a sub-millisecond disk hit.
+- IntersectionObserver lazy-loads every poster (root margin 200 px) so only visible + near-visible images are fetched.
+- All card click targets resolve to `/watch?slug=...&se=0&ep=0` — the dedicated high-performance player.
+
+The legacy single-page app is still available at `/classic`.
 
 ---
 
@@ -402,10 +443,13 @@ state.py             mutable globals (client, tokens, caches, warmup state)
 providers.py         provider health, circuit breaker, concurrent probe loop
 upstream.py          token cache, bff_request (failover), player, stream + detail + search + caption caches, warmup
 helpers.py           normalize, srt_to_vtt, pick_mp4_stream
+cache_http.py        ETag + stale-while-revalidate conditional-response helper
 env_loader.py        .env file discovery
-main.py              FastAPI app + lifespan + GZip + orjson + uvloop + warmup + / /watch /dashboard
+main.py              FastAPI app + lifespan + GZip + orjson + uvloop + warmup + / /classic /watch /dashboard
 routes/              APIRouter handlers grouped by feature
-app.html             user-facing frontend
+  routes/images.py   image proxy with disk cache + Pillow resize
+netflix.html         Netflix-style homepage (default at /)
+app.html             legacy single-page app (at /classic)
 watch.html           dedicated high-performance streaming player
 api_dashboard.html   operator console
 ```
@@ -451,7 +495,9 @@ All 7 known mirrors share the same aoneroom backend — the failover is pure res
 ├── upstream.py
 ├── helpers.py
 ├── env_loader.py
+├── cache_http.py
 ├── app.html
+├── netflix.html
 ├── watch.html
 ├── api_dashboard.html
 ├── routes/
@@ -461,6 +507,7 @@ All 7 known mirrors share the same aoneroom backend — the failover is pure res
 │   ├── catalog.py
 │   ├── search.py
 │   ├── stream.py
+│   ├── images.py
 │   └── diagnostics.py
 ├── requirements.txt
 ├── verify.py
@@ -519,6 +566,9 @@ Key variables (all read from env or `.env`):
 | `DETAIL_CACHE_TTL`              | `300`         | `/detail/{slug}` cache TTL                        |
 | `SEARCH_CACHE_TTL`              | `90`          | `/search` cache TTL                               |
 | `CAPTION_CACHE_TTL`             | `600`         | Caption-list cache TTL                            |
+| `MOVIEBOX_IMG_CACHE_DIR`        | `/tmp/moviebox_img_cache` | Disk cache dir for `/api/img`            |
+| `MOVIEBOX_IMG_CACHE_MAX_MB`     | `256`         | Max disk bytes for image cache                   |
+| `MOVIEBOX_IMG_FETCH_TIMEOUT`    | `10`          | Upstream image fetch timeout                     |
 
 The app reads `.env` from the current directory, then `$XDG_CONFIG_HOME/moviebox/.env`, then the app source directory. Set `MOVIEBOX_ENV_FILE` to choose a specific file. Exported shell variables take precedence.
 
