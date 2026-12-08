@@ -4,6 +4,14 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>MovieBox API — Dashboard</title>
+<script>
+window.MB_API_BASE = (
+  document.querySelector('meta[name="mb-api-base"]')?.content ||
+  new URLSearchParams(location.search).get('api') ||
+  localStorage.getItem('mb.apiBase') ||
+  ''
+).replace(/\/$/, '');
+</script>
 <style>
 :root {
   --bg: #0a0b10;
@@ -464,7 +472,7 @@ function toast(msg, kind = '') {
 }
 
 async function api(path, opts = {}) {
-  const r = await fetch(path, opts);
+  const r = await fetch(window.MB_API_BASE + path, opts);
   const text = await r.text();
   let data;
   try { data = JSON.parse(text); } catch { data = { raw: text }; }

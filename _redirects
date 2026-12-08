@@ -1,0 +1,14 @@
+# Cloudflare Pages redirects
+# Format: <source> <destination> <status>
+# 200 = rewrite (serve destination at source URL, no browser redirect)
+
+# HTML page routes (clean URLs without .html extension)
+/                /netflix.html        200
+/classic         /app.html            200
+/watch           /watch.html          200
+/dashboard       /api_dashboard.html  200
+
+# SPA fallback: anything that isn't a static file gets the homepage.
+# This is a safety net — the API should be hosted on a separate origin
+# (e.g. Vercel) and referenced via MB_API_BASE in the HTML.
+/*              /netflix.html         404

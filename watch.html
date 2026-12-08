@@ -6,6 +6,14 @@
 <meta name="color-scheme" content="dark">
 <meta name="referrer" content="no-referrer">
 <title>Watch · MovieBox</title>
+<script>
+window.MB_API_BASE = (
+  document.querySelector('meta[name="mb-api-base"]')?.content ||
+  new URLSearchParams(location.search).get('api') ||
+  localStorage.getItem('mb.apiBase') ||
+  ''
+).replace(/\/$/, '');
+</script>
 <style>
   /* -------- Reset + theme -------- */
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -662,7 +670,7 @@ const qs = (params) => Object.entries(params)
   .join("&");
 
 async function api(path, params) {
-  const url = params ? `${path}?${qs(params)}` : path;
+  const url = window.MB_API_BASE + (params ? `${path}?${qs(params)}` : path);
   const r = await fetch(url, { headers: { "Accept": "application/json" } });
   if (!r.ok) {
     let detail = r.statusText;
@@ -959,12 +967,12 @@ function historyKey() {
 }
 
 function proxyUrl(res) {
-  return `/api/stream/${encodeURIComponent(state.sid)}/proxy?${qs({
+  return window.MB_API_BASE + `/api/stream/${encodeURIComponent(state.sid)}/proxy?${qs({
     detail_path: state.slug, se: state.playedSe, ep: state.playedEp, res,
   })}`;
 }
 function subUrl(lang) {
-  return `/api/stream/${encodeURIComponent(state.sid)}/subtitles/${encodeURIComponent(lang)}?${qs({
+  return window.MB_API_BASE + `/api/stream/${encodeURIComponent(state.sid)}/subtitles/${encodeURIComponent(lang)}?${qs({
     detail_path: state.slug, se: state.playedSe, ep: state.playedEp,
   })}`;
 }

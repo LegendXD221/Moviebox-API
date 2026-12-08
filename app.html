@@ -5,6 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="theme-color" content="#07080c">
 <title>MovieBox</title>
+<script>
+window.MB_API_BASE = (
+  document.querySelector('meta[name="mb-api-base"]')?.content ||
+  new URLSearchParams(location.search).get('api') ||
+  localStorage.getItem('mb.apiBase') ||
+  ''
+).replace(/\/$/, '');
+</script>
 <style>
 :root {
   --bg: #07080c;
@@ -1070,7 +1078,7 @@ function qs(params) {
 }
 
 async function api(path, params) {
-  const url = path + (params && Object.keys(params).length ? '?' + qs(params) : '');
+  const url = window.MB_API_BASE + path + (params && Object.keys(params).length ? '?' + qs(params) : '');
   const r = await fetch(url);
   if (!r.ok) {
     const t = await r.text();

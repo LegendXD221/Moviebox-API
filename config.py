@@ -3,9 +3,15 @@ from env_loader import load_environment
 
 load_environment()
 
-API_VERSION = "3.1.0"
+API_VERSION = "3.2.0"
 
 PORT = int(os.environ.get("PORT", "8000"))
+# Serverless mode (Vercel, Cloudflare Pages Functions, etc.):
+# - No background probe loop
+# - No warmup task
+# - httpx client created lazily per cold-start
+# - Image cache forced to /tmp (only writable dir on serverless)
+SERVERLESS_MODE = os.environ.get("SERVERLESS_MODE", "0") == "1"
 BIND_HOST = os.environ.get("MOVIEBOX_BIND_HOST", "127.0.0.1")
 REQUEST_TIMEOUT = float(os.environ.get("REQUEST_TIMEOUT", "20"))
 CONNECT_TIMEOUT = float(os.environ.get("CONNECT_TIMEOUT", "8"))

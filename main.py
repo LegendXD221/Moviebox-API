@@ -22,6 +22,7 @@ import upstream
 from config import (
     API_VERSION, PORT, BIND_HOST, CORS_ORIGINS, REQUEST_TIMEOUT, CONNECT_TIMEOUT,
     POOL_MAX_CONNECTIONS, POOL_MAX_KEEPALIVE, POOL_KEEPALIVE_EXPIRY, WARMUP_AT_BOOT,
+    SERVERLESS_MODE,
 )
 from routes import router
 
@@ -34,8 +35,17 @@ WATCH_PATH = Path(__file__).parent / "watch.html"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Big connection pool, keepalive long enough to actually reuse sockets,
-    # HTTP/2 enabled for the upstream BFF (aoneroom supports h2).
+    if SERVERLESS_MODE:
+        # On Vercel / Cloudflare Pages Functions / other serverless runtimes:
+        # - No background probe loop (can't outlive the request)
+        # - No warmup task (same reason)
+        # - httpx client is created lazily by state.require_client() on the
+        #   first real request, and reused for the life of the warm instance
+        yield
+        return
+
+    # Dedicated host: big connection pool, keepalive long enough to actually
+    # reuse sockets, HTTP/2 enabled for the upstream BFF (aoneroom supports h2).
     state.client = httpx.AsyncClient(
         timeout=httpx.Timeout(REQUEST_TIMEOUT, connect=CONNECT_TIMEOUT),
         limits=httpx.Limits(

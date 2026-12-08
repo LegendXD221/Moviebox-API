@@ -19,7 +19,7 @@ No scraping. No HTML parsing. No headless browser. It talks the exact same priva
 
 Every route proxies upstream on demand. The only in-process state is the token cache, player-domain cache, home-feed cache (10-minute TTL), stream-resolution cache (2-minute TTL), detail cache (5-minute), search cache (90s), caption cache (10-minute), and the provider circuit-breaker registry. Kill the process and all of it evaporates.
 
-**Version 3.1.0** — Netflix-style homepage + ETag/conditional requests + image proxy. The default `/` is now a Netflix-style browse experience (hero carousel, category rows, Top 10, continue watching, my list, hover previews). The legacy SPA moves to `/classic`. Every catalog endpoint ships an ETag with `stale-while-revalidate` so repeat visits paint instantly from cache and revalidate in the background. Poster images are proxied through `/api/img` with disk caching + optional resizing (6× smaller thumbnails).
+**Version 3.2.0** — Vercel + Cloudflare Pages ready. `SERVERLESS_MODE` skips the probe loop + warmup and creates the httpx client lazily so the app runs as a single Python serverless function on Vercel Hobby. `vercel.json` + `api/index.py` are wired for one-command deploy. `build-pages.sh` + `_redirects` + `_headers` deploy the HTML to Cloudflare Pages. All HTML pages read `MB_API_BASE` at runtime (meta tag / URL param / localStorage) so the frontend and API can live on different origins.
 
 ---
 
@@ -544,6 +544,7 @@ Key variables (all read from env or `.env`):
 
 | Variable                        | Default       | Notes                                             |
 | ------------------------------- | ------------- | ------------------------------------------------- |
+| `SERVERLESS_MODE`               | `0`           | `1` = skip probe loop + warmup, lazy httpx client (Vercel/CF) |
 | `PORT`                          | `8000`        | Listen port                                       |
 | `RELOAD`                        | `0`           | `1` enables autoreload (dev)                      |
 | `REQUEST_TIMEOUT`               | `20`          | Upstream timeout, seconds                         |
@@ -574,11 +575,100 @@ The app reads `.env` from the current directory, then `$XDG_CONFIG_HOME/moviebox
 
 ---
 
+## Deployment
+
+### Option A: Vercel (free Hobby tier) — full-stack
+
+The API runs as a Python serverless function; the HTML pages are served as static assets by Vercel's CDN.
+
+```bash
+npm i -g vercel          # one-time
+vercel                   # from the project root
+```
+
+**What happens:**
+- `api/index.py` becomes a serverless function at `/api/index`.
+- `vercel.json` rewrites: `/` → `/netflix.html`, `/classic` → `/app.html`, `/watch` → `/watch.html`, `/dashboard` → `/api_dashboard.html`, and everything else → `/api/index` (the FastAPI app).
+- `SERVERLESS_MODE=1` is set automatically: the probe loop and warmup task are skipped, and the httpx client is created lazily on the first request of each cold start.
+- `REQUEST_TIMEOUT` is shrunk to 9 s to fit within Vercel Hobby's 10 s max duration.
+
+**Free-tier limitations to know:**
+- **10 s max function duration** — all API calls (search, home, detail, stream resolution, captions, image proxy) complete well within this. The `/api/stream/{sid}/proxy` endpoint works for short clips and subtitle fetches but **cannot stream a full movie** through the function (Vercel Hobby enforces a 4.5 MB response size cap). For full-movie streaming, deploy the Docker image on a VPS / Fly.io / Render instead, or use the split deployment below.
+- **No persistent in-process state** — the token cache, home cache, and stream cache live in the warm instance and are lost on cold start. ETags + `stale-while-revalidate` compensate: the browser cache handles repeat visits.
+- **Image disk cache** — lives under `/tmp/moviebox_img_cache` and persists for the life of the warm instance (minutes to hours on Vercel).
+
+### Option B: Cloudflare Pages (free) + Vercel API — split deployment
+
+Deploy the HTML to Cloudflare Pages (unlimited bandwidth, global CDN) and the API to Vercel.
+
+**1. Deploy the API to Vercel** (same as Option A).
+
+**2. Deploy the HTML to Cloudflare Pages:**
+
+```bash
+bash build-pages.sh                    # copies HTML + _redirects + _headers to dist/
+```
+
+Or connect your GitHub repo to Cloudflare Pages and set:
+- **Build command:** `bash build-pages.sh`
+- **Output directory:** `dist`
+- **Environment variable:** `MB_API_BASE` = `https://your-project.vercel.app`
+
+The build script injects `<meta name="mb-api-base" content="...">` into each HTML file, and the JS bootstrap reads it at runtime:
+
+```html
+<script>
+window.MB_API_BASE = (
+  document.querySelector('meta[name="mb-api-base"]')?.content ||
+  new URLSearchParams(location.search).get('api') ||
+  localStorage.getItem('mb.apiBase') ||
+  ''
+);
+</script>
+```
+
+You can also override at runtime without rebuilding:
+- URL: `https://your-pages.pages.dev/?api=https://your-api.vercel.app`
+- localStorage: `localStorage.setItem('mb.apiBase', 'https://your-api.vercel.app')`
+
+**3. CORS:** The API on Vercel needs to accept requests from the Cloudflare Pages origin. `vercel.json` already sets `Access-Control-Allow-Origin: *` on `/api/*` routes. For same-origin frontend use (Option A), no CORS is needed.
+
+### Option C: Docker / VPS / Fly.io / Render — full power
+
+The original deployment path. No serverless limits — the proxy can stream full movies, the probe loop runs continuously, caches persist for the life of the process.
+
+```bash
+docker compose up -d    # publishes on 127.0.0.1:8000
+```
+
+Or on Fly.io / Render:
+```bash
+# Fly.io
+fly deploy              # uses the Dockerfile, scales to 256MB RAM on free tier
+
+# Render
+# Connect repo, set Docker environment, free tier = 512MB RAM + 750 hours/month
+```
+
+### Which to choose?
+
+| | Vercel Hobby | Cloudflare Pages + Vercel | Docker / VPS |
+| --- | --- | --- | --- |
+| **Cost** | Free | Free | Free tier on Fly/Render |
+| **Setup** | 1 command | 2 deploys | 1 command |
+| **Full-movie streaming** | No (4.5 MB cap) | No (API still on Vercel) | **Yes** |
+| **Bandwidth** | 100 GB/mo | **Unlimited** (Pages) | Varies |
+| **Cold starts** | ~200-500ms | ~200-500ms (API) | None |
+| **Background probe** | No | No | **Yes** |
+| **Best for** | Quick demo, API only | HTML at scale | Production streaming |
+
+---
+
 ## Deployment notes
 
 - **Network exposure** — direct runs bind to localhost. Docker Compose publishes on `127.0.0.1`. To expose a deployment, deliberately change `MOVIEBOX_BIND_HOST` and put authentication in front of it; this app has no user authentication.
 - **Debug endpoints** — `/debug/tokens`, `/debug/fetch-token`, and `/debug/play` write to the token cache and sign upstream requests. Fine on `127.0.0.1`; remove or gate them before exposing.
-- **CORS** — same-origin frontend use needs no CORS setting. Set `CORS_ORIGINS` only for specific trusted web clients.
+- **CORS** — same-origin frontend use needs no CORS setting. Set `CORS_ORIGINS` only for specific trusted web clients. For Vercel deployments, `vercel.json` already sets `Access-Control-Allow-Origin: *` on `/api/*`.
 - **Behind a reverse proxy** — forward the full path. Routes assume `/` as root.
 - **Healthcheck** — point your orchestrator at `/health`.
 - **Rate limits** — upstream is unauthenticated for guests. Heavy polling will get throttled.

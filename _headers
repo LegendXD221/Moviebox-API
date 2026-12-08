@@ -1,0 +1,14 @@
+# Cloudflare Pages caching headers
+
+# HTML pages: short cache so updates roll out within 5 minutes
+/*.html
+  Cache-Control: public, max-age=300
+
+# VTT subtitles: cache for 10 minutes
+/*.vtt
+  Cache-Control: public, max-age=600
+
+# Security headers for all responses
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer-when-downgrade

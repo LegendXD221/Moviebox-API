@@ -18,3 +18,12 @@ catalog.db
 catalog.db-wal
 catalog.db-shm
 catalog.db.backup-**.pyc
+
+# Vercel deployment artifacts
+.vercel/
+
+# Cloudflare Pages build output
+dist/
+
+# Image proxy disk cache
+/tmp/moviebox_img_cache/

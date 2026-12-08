@@ -6,6 +6,19 @@
 <meta name="color-scheme" content="dark">
 <meta name="referrer" content="no-referrer">
 <title>MovieBox</title>
+<script>
+// MB_API_BASE: where the API lives. Empty = same origin (Vercel full-stack).
+// For split deployments (HTML on Cloudflare Pages, API on Vercel), set this
+// via a <meta name="mb-api-base" content="https://your-api.vercel.app"> tag
+// (injected by build-pages.sh from the MB_API_BASE env var), or via URL
+// ?api=https://..., or via localStorage mb.apiBase.
+window.MB_API_BASE = (
+  document.querySelector('meta[name="mb-api-base"]')?.content ||
+  new URLSearchParams(location.search).get('api') ||
+  localStorage.getItem('mb.apiBase') ||
+  ''
+).replace(/\/$/, '');
+</script>
 <style>
   /* ============ Theme ============ */
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
@@ -681,7 +694,8 @@ const PC_BADGE = $("pcBadge");
 const PC_SYN = $("pcSyn");
 const TOAST = $("toast");
 
-const IMG_PROXY = (url, w) => `/api/img?url=${encodeURIComponent(url)}${w ? `&w=${w}` : ""}`;
+const API = (path) => window.MB_API_BASE + path;
+const IMG_PROXY = (url, w) => API(`/api/img?url=${encodeURIComponent(url)}${w ? `&w=${w}` : ""}`);
 
 const ICON_PLAY = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
 const ICON_PLUS = '<svg viewBox="0 0 24 24"><path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>';
@@ -708,7 +722,7 @@ function escapeHtml(s) {
   })[c]);
 }
 function api(path, params) {
-  const url = params ? `${path}?${new URLSearchParams(params)}` : path;
+  const url = API(params ? `${path}?${new URLSearchParams(params)}` : path);
   return fetch(url, { headers: { "Accept": "application/json" } }).then(r => {
     if (!r.ok) throw new Error(`${r.status} ${r.statusText}`);
     return r.json();
