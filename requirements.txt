@@ -1,4 +1,7 @@
 fastapi==0.115.6
 uvicorn[standard]==0.34.0
-httpx==0.28.1
+httpx[http2]==0.28.1
 python-dotenv==1.2.4
+orjson==3.10.12
+h2==4.1.0
+uvloop==0.21.0; sys_platform != "win32"

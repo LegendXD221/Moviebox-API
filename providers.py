@@ -4,7 +4,7 @@ import httpx
 from config import (
     KNOWN_HOSTS, DEFAULT_HEADERS, API_BASE,
     PROVIDER_PROBE_TIMEOUT, CIRCUIT_BREAKER_THRESHOLD, CIRCUIT_BREAKER_SECONDS,
-    PROVIDER_PROBE_INTERVAL,
+    PROVIDER_PROBE_INTERVAL, PROVIDER_PROBE_CONCURRENCY,
 )
 import state
 
@@ -117,8 +117,28 @@ async def probe_provider(host: str) -> dict:
         return {"host": host, "alive": False, "error": str(e)[:120]}
 
 
+async def probe_all_concurrent() -> None:
+    """Probe every known host concurrently with a small bounded pool."""
+    sem = asyncio.Semaphore(PROVIDER_PROBE_CONCURRENCY)
+
+    async def _go(h: str) -> None:
+        async with sem:
+            try:
+                await probe_provider(h)
+            except Exception as e:
+                print(f"probe {h}: {e}")
+
+    await asyncio.gather(*(_go(h) for h in KNOWN_HOSTS))
+
+
 async def probe_loop():
-    await asyncio.sleep(5)
+    await asyncio.sleep(3)
+    # First pass: probe everything concurrently so the circuit breaker is
+    # primed with real latency numbers before traffic arrives.
+    try:
+        await probe_all_concurrent()
+    except Exception as e:
+        print(f"initial probe batch: {e}")
     idx = 0
     while True:
         try:

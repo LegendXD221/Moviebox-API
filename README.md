@@ -17,9 +17,9 @@ A pure REST API wrapper around [moviebox.ph](https://moviebox.ph) with a self-ho
 
 No scraping. No HTML parsing. No headless browser. It talks the exact same private JSON API the moviebox web player talks — `h5-api.aoneroom.com/wefeed-h5api-bff` — and re-exposes it as a clean REST surface plus a browser UI.
 
-Every route proxies upstream on demand. The only in-process state is the token cache, player-domain cache, home-feed cache (bounded, 5-minute TTL), stream-resolution cache (30s TTL), and the provider circuit-breaker registry. Kill the process and all of it evaporates.
+Every route proxies upstream on demand. The only in-process state is the token cache, player-domain cache, home-feed cache (10-minute TTL), stream-resolution cache (2-minute TTL), detail cache (5-minute), search cache (90s), caption cache (10-minute), and the provider circuit-breaker registry. Kill the process and all of it evaporates.
 
-**Version 2.9.1** — stateless rewrite. No database, no CLI, no server-side user state. Bookmarks and watch history live in the browser.
+**Version 3.0.0** — speed rewrite. Same stateless design, but every layer is faster: HTTP/2 upstream, bigger keep-alive pool, GZip + orjson responses, 1 MB proxy chunks, longer cache TTLs, and a new dedicated high-performance player at `/watch`.
 
 ---
 
@@ -55,9 +55,10 @@ pip install -r requirements.txt
 python main.py
 ```
 
-Server boots on `http://127.0.0.1:8000`. Three entry points:
+Server boots on `http://127.0.0.1:8000`. Four entry points:
 
 - `http://127.0.0.1:8000/` — the app (hero carousel, catalog, player, bookmarks, history)
+- `http://127.0.0.1:8000/watch` — dedicated high-performance streaming player (see below)
 - `http://127.0.0.1:8000/dashboard` — operator console (provider health, diagnostics, live stream debug)
 - `http://127.0.0.1:8000/docs` — Swagger UI
 
@@ -115,12 +116,13 @@ Requires Python 3.10+ (union type syntax in the codebase).
 
 ### Stream & subtitles
 
-| Method | Path                                        | Purpose                     |
-| ------ | ------------------------------------------- | --------------------------- |
-| `GET`  | `/api/stream/{subject_id}`                  | Direct video sources        |
-| `GET`  | `/api/stream/{subject_id}/proxy`            | Range-aware MP4 passthrough |
-| `GET`  | `/api/stream/{subject_id}/captions`         | Subtitle list               |
-| `GET`  | `/api/stream/{subject_id}/subtitles/{lang}` | SRT → VTT inline            |
+| Method | Path                                        | Purpose                                       |
+| ------ | ------------------------------------------- | --------------------------------------------- |
+| `GET`  | `/api/stream/{subject_id}`                  | Direct video sources                          |
+| `GET`  | `/api/stream/{subject_id}/everything`       | Sources + captions in one call (faster boot)  |
+| `GET`  | `/api/stream/{subject_id}/proxy`            | Range-aware MP4 passthrough (1 MB chunks)     |
+| `GET`  | `/api/stream/{subject_id}/captions`         | Subtitle list                                 |
+| `GET`  | `/api/stream/{subject_id}/subtitles/{lang}` | SRT → VTT inline                              |
 
 ### Providers
 
@@ -323,6 +325,56 @@ Bookmarks and history follow the browser, not the account. Move to a different b
 
 ---
 
+## Watch page at `/watch`
+
+A dedicated, single-purpose streaming page built for buttery-smooth, lag-free playback. Single-file vanilla JS, no build step.
+
+Open it with:
+
+```
+http://127.0.0.1:8000/watch?slug=<slug>&se=0&ep=0
+```
+
+Or just open `/watch` and search a title inline — the page will resolve the first hit and start playing.
+
+**Performance design:**
+
+- **Single round-trip boot.** The page hits `/api/stream/{sid}/everything` on open — sources + captions in one response. No parallel fan-out, no extra round-trips.
+- **Proxied MP4 source.** Video is served through `/api/stream/{sid}/proxy` with proper HTTP `Range` support and `Cache-Control: public, max-age=3600, immutable` headers, so the browser seeks byte-exact and re-uses cached ranges on revisit. The proxy streams in 1 MB chunks — ~16× fewer yields than the old 64 KB default, which keeps CPU off the event loop.
+- **`preload="auto"` + GPU layer.** The `<video>` element is pinned to its own compositor layer (`translateZ(0)`) so the main thread never blocks on paint.
+- **Network-aware quality.** On first load the page reads `navigator.connection.effectiveType` + `downlink` and picks the initial resolution accordingly (360p on 2G, 480p on 3G, best on 4G+). The choice is persisted in `localStorage` and reused next time.
+- **Episode prefetch.** At 75 % playback the page warms the cache for the next episode via a fire-and-forget `/everything` call, so the auto-play-next handoff is instant.
+- **Buffering veil with fade.** Loading state is a CSS-only spinner that fades in/out — no layout thrash, no jank.
+
+**Player features:**
+
+- Custom controls (no native `controls`), auto-hide after 3 s of mouse idle during playback
+- Scrubber with hover preview, buffered-ahead indicator, click + drag seeking
+- Quality picker, subtitle picker, speed picker (0.5× – 2×), volume slider, mute, PiP, fullscreen
+- Resume from last position (`localStorage`), saved every 5 s
+- Auto-play next episode on end, with prev / next buttons
+- Skip-intro bumper that appears in the first 90 s
+- Picture-in-Picture
+- Auto-retry on transient errors
+
+**Keyboard shortcuts:**
+
+| Key            | Action                          |
+| -------------- | ------------------------------- |
+| `Space` / `k`  | Play / pause                    |
+| `←` / `→`      | Seek ±5 s                       |
+| `j` / `l`      | Seek ∓10 s                      |
+| `↑` / `↓`      | Volume ±10 %                    |
+| `f`            | Fullscreen                      |
+| `m`            | Mute                            |
+| `c`            | Toggle subtitles                |
+| `,` / `.`      | Speed ∓0.25×                    |
+| `n` / `p`      | Next / previous episode         |
+| `0`–`9`        | Jump to N×10 % of duration      |
+| `Esc`          | Exit fullscreen / PiP / close   |
+
+---
+
 ## Dashboard at `/dashboard`
 
 Separate operator console for debugging the API itself. Same single-file approach.
@@ -346,14 +398,15 @@ Separate operator console for debugging the API itself. Same single-file approac
 
 ```
 config.py            env vars + headers + constants
-state.py             mutable globals (client, tokens, caches)
-providers.py         provider health, circuit breaker, probe loop
-upstream.py          token cache, bff_request (failover), player, stream resolution
+state.py             mutable globals (client, tokens, caches, warmup state)
+providers.py         provider health, circuit breaker, concurrent probe loop
+upstream.py          token cache, bff_request (failover), player, stream + detail + search + caption caches, warmup
 helpers.py           normalize, srt_to_vtt, pick_mp4_stream
 env_loader.py        .env file discovery
-main.py              FastAPI app + lifespan + middleware + / and /dashboard
+main.py              FastAPI app + lifespan + GZip + orjson + uvloop + warmup + / /watch /dashboard
 routes/              APIRouter handlers grouped by feature
 app.html             user-facing frontend
+watch.html           dedicated high-performance streaming player
 api_dashboard.html   operator console
 ```
 
@@ -399,6 +452,7 @@ All 7 known mirrors share the same aoneroom backend — the failover is pure res
 ├── helpers.py
 ├── env_loader.py
 ├── app.html
+├── watch.html
 ├── api_dashboard.html
 ├── routes/
 │   ├── __init__.py
@@ -445,14 +499,26 @@ Key variables (all read from env or `.env`):
 | ------------------------------- | ------------- | ------------------------------------------------- |
 | `PORT`                          | `8000`        | Listen port                                       |
 | `RELOAD`                        | `0`           | `1` enables autoreload (dev)                      |
-| `REQUEST_TIMEOUT`               | `25`          | Upstream timeout, seconds                         |
+| `REQUEST_TIMEOUT`               | `20`          | Upstream timeout, seconds                         |
+| `CONNECT_TIMEOUT`               | `8`           | Upstream connect timeout                          |
 | `MOVIEBOX_BIND_HOST`            | `127.0.0.1`   | Bind address; Docker sets `0.0.0.0` inside container |
 | `CORS_ORIGINS`                  | empty         | Optional comma-separated trusted origins          |
 | `MOVIEBOX_HOST`                 | `moviebox.ph` | Primary provider                                  |
 | `MOVIEBOX_HOSTS`                | 7 mirrors     | Comma-separated                                   |
-| `PROVIDER_PROBE_INTERVAL`       | `60`          | Seconds between probe ticks                       |
+| `PROVIDER_PROBE_INTERVAL`       | `30`          | Seconds between probe ticks                       |
+| `PROVIDER_PROBE_CONCURRENCY`    | `3`           | Max concurrent probes in the initial batch        |
 | `CIRCUIT_BREAKER_THRESHOLD`     | `3`           | Failures before host opens                        |
 | `CIRCUIT_BREAKER_SECONDS`       | `60`          | How long host stays open                          |
+| `POOL_MAX_CONNECTIONS`          | `200`         | httpx connection pool size                        |
+| `POOL_MAX_KEEPALIVE`            | `50`          | httpx keep-alive pool size                        |
+| `POOL_KEEPALIVE_EXPIRY`         | `60`          | httpx keep-alive socket TTL                       |
+| `PROXY_CHUNK_SIZE`              | `1048576`     | Bytes per chunk in `/api/stream/.../proxy`        |
+| `WARMUP_AT_BOOT`                | `1`           | Prefetch token + player domain + home feed at startup |
+| `HOME_CACHE_TTL`                | `600`         | Home feed cache TTL (seconds)                     |
+| `STREAM_CACHE_TTL`              | `120`         | Stream-resolution cache TTL                       |
+| `DETAIL_CACHE_TTL`              | `300`         | `/detail/{slug}` cache TTL                        |
+| `SEARCH_CACHE_TTL`              | `90`          | `/search` cache TTL                               |
+| `CAPTION_CACHE_TTL`             | `600`         | Caption-list cache TTL                            |
 
 The app reads `.env` from the current directory, then `$XDG_CONFIG_HOME/moviebox/.env`, then the app source directory. Set `MOVIEBOX_ENV_FILE` to choose a specific file. Exported shell variables take precedence.
 

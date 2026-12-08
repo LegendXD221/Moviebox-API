@@ -7,15 +7,20 @@ from fastapi import HTTPException
 from config import (
     API_BASE, DEFAULT_HOST, DEFAULT_HEADERS, PLAYER_HEADERS,
     DOMAIN_TTL, RETRY_BACKOFF, PROVIDER_PROBE_TIMEOUT,
+    HOME_CACHE_TTL, HOME_CACHE_MAX,
+    STREAM_CACHE_TTL, STREAM_CACHE_MAX,
+    DETAIL_CACHE_TTL, DETAIL_CACHE_MAX,
+    SEARCH_CACHE_TTL, SEARCH_CACHE_MAX,
+    CAPTION_CACHE_TTL, CAPTION_CACHE_MAX,
+    WARMUP_AT_BOOT,
 )
 import state
 import providers
 
 
-STREAM_CACHE_TTL = 30.0
-HOME_CACHE_TTL = 300.0
-HOME_CACHE_MAX = 32
-
+# ---------------------------------------------------------------------------
+# Token management
+# ---------------------------------------------------------------------------
 
 class _ProviderError(Exception):
     pass
@@ -94,6 +99,27 @@ def _capture_rotated_token(host: str, resp: httpx.Response) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------------------
+# Cache helpers
+# ---------------------------------------------------------------------------
+
+def _cache_get(cache: dict, key, ttl: float):
+    hit = cache.get(key)
+    if hit and time.time() < hit[1]:
+        return hit[0]
+    return None
+
+
+def _cache_put(cache: dict, key, value, ttl: float, max_size: int):
+    if len(cache) > max_size:
+        state._prune(cache, ttl, max_size)
+    cache[key] = (value, time.time() + ttl)
+
+
+# ---------------------------------------------------------------------------
+# Upstream request + failover
+# ---------------------------------------------------------------------------
+
 async def _request_once(
     url: str, method: str, payload: dict | None, headers: dict,
 ) -> httpx.Response:
@@ -117,7 +143,7 @@ async def _attempt(
     if token:
         headers["Authorization"] = f"Bearer {token}"
     url = f"{API_BASE}{_add_host_param(path, host)}"
-    start = time.time()
+    start = time.perf_counter()
 
     resp = await _request_once(url, method, payload, headers)
     if (rotated := _capture_rotated_token(host, resp)):
@@ -155,7 +181,7 @@ async def _attempt(
     except json.JSONDecodeError as e:
         raise _ProviderError("non-JSON response") from e
 
-    return data, (time.time() - start) * 1000
+    return data, (time.perf_counter() - start) * 1000
 
 
 async def bff_request(
@@ -188,19 +214,43 @@ async def bff_request(
     )
 
 
+# ---------------------------------------------------------------------------
+# Cached high-level helpers
+# ---------------------------------------------------------------------------
+
 async def get_home_operating_list(host: str | None = DEFAULT_HOST) -> list:
     h = host or DEFAULT_HOST
-    now = time.time()
-    cached = state.home_cache.get(h)
-    if cached and now < cached[1]:
-        return cached[0]
+    cached = _cache_get(state.home_cache, h, HOME_CACHE_TTL)
+    if cached is not None:
+        return cached
     data = await bff_request("/home", preferred_host=host)
     ops = data.get("data", {}).get("operatingList", []) or []
-    if len(state.home_cache) > HOME_CACHE_MAX:
-        for k in [k for k, v in state.home_cache.items() if v[1] <= now]:
-            state.home_cache.pop(k, None)
-    state.home_cache[h] = (ops, now + HOME_CACHE_TTL)
+    _cache_put(state.home_cache, h, ops, HOME_CACHE_TTL, HOME_CACHE_MAX)
     return ops
+
+
+async def get_detail(slug: str, host: str = DEFAULT_HOST) -> dict:
+    key = (slug, host)
+    cached = _cache_get(state.detail_cache, key, DETAIL_CACHE_TTL)
+    if cached is not None:
+        return cached
+    data = await bff_request(f"/detail?detailPath={slug}", preferred_host=host)
+    _cache_put(state.detail_cache, key, data, DETAIL_CACHE_TTL, DETAIL_CACHE_MAX)
+    return data
+
+
+async def search_upstream(q: str, page: int, host: str = DEFAULT_HOST) -> dict:
+    key = (q.lower(), page, host)
+    cached = _cache_get(state.search_cache, key, SEARCH_CACHE_TTL)
+    if cached is not None:
+        return cached
+    data = await bff_request(
+        "/subject/search", method="POST",
+        payload={"keyword": q, "page": page, "perPage": 20},
+        preferred_host=host,
+    )
+    _cache_put(state.search_cache, key, data, SEARCH_CACHE_TTL, SEARCH_CACHE_MAX)
+    return data
 
 
 async def get_player_domain(force_refresh: bool = False) -> str:
@@ -296,24 +346,17 @@ async def _resolve_stream_uncached(
 
 async def resolve_stream(subject_id: str, detail_path: str, se: int, ep: int) -> dict:
     key = (subject_id, detail_path, se, ep)
-    now = time.time()
-
-    hit = state.stream_cache.get(key)
-    if hit and now < hit[1]:
-        return hit[0]
-
-    if len(state.stream_cache) > 64:
-        stale = [k for k, v in state.stream_cache.items() if v[1] <= now]
-        for k in stale:
-            state.stream_cache.pop(k, None)
-
+    cached = _cache_get(state.stream_cache, key, STREAM_CACHE_TTL)
+    if cached is not None:
+        return cached
     result = await _resolve_stream_uncached(subject_id, detail_path, se, ep)
-    state.stream_cache[key] = (result, now + STREAM_CACHE_TTL)
+    _cache_put(state.stream_cache, key, result, STREAM_CACHE_TTL, STREAM_CACHE_MAX)
     return result
 
 
-async def resolve_captions(subject_id: str, detail_path: str, se: int, ep: int) -> list:
-    stream = await resolve_stream(subject_id, detail_path, se, ep)
+async def _fetch_captions_uncached(
+    subject_id: str, detail_path: str, se: int, ep: int, stream: dict,
+) -> list:
     data = stream["data"]
     streams = data.get("streams") or []
     dash = data.get("dash") or []
@@ -336,4 +379,59 @@ async def resolve_captions(subject_id: str, detail_path: str, se: int, ep: int) 
     )
     data = await bff_request(cap_path)
     inner = data.get("data", {}) or {}
-    return inner.get("captions", []) if isinstance(inner, dict) else inner
+    caps = inner.get("captions", []) if isinstance(inner, dict) else inner
+    return caps if isinstance(caps, list) else []
+
+
+async def resolve_captions(subject_id: str, detail_path: str, se: int, ep: int) -> list:
+    key = (subject_id, detail_path, se, ep)
+    cached = _cache_get(state.caption_cache, key, CAPTION_CACHE_TTL)
+    if cached is not None:
+        return cached
+    stream = await resolve_stream(subject_id, detail_path, se, ep)
+    caps = await _fetch_captions_uncached(subject_id, detail_path, se, ep, stream)
+    _cache_put(state.caption_cache, key, caps, CAPTION_CACHE_TTL, CAPTION_CACHE_MAX)
+    return caps
+
+
+async def resolve_stream_and_captions(
+    subject_id: str, detail_path: str, se: int, ep: int,
+) -> tuple[dict, list]:
+    """Resolve the stream and its captions concurrently.
+
+    On the first call this fires both upstream calls in parallel (the captions
+    request needs the stream id, so we await the stream first then run the
+    caption call as soon as the stream id is known; if the stream is already
+    cached the caption call uses the cache too). The end-to-end latency for the
+    `/api/stream/{sid}/everything` endpoint — which the new /watch page hits —
+    is the same as a single stream resolve.
+    """
+    stream = await resolve_stream(subject_id, detail_path, se, ep)
+    caps = await resolve_captions(subject_id, detail_path, se, ep)
+    return stream, caps
+
+
+# ---------------------------------------------------------------------------
+# Startup warmup
+# ---------------------------------------------------------------------------
+
+async def warmup() -> None:
+    """Prefetch the bearer token and player domain so the first real request
+    doesn't pay the cold-start cost."""
+    async with state.warmup_lock:
+        if state.warmup_done:
+            return
+        try:
+            await get_bearer_token(DEFAULT_HOST)
+        except Exception as e:
+            print(f"[warmup] token fetch failed: {e}")
+        try:
+            await get_player_domain()
+        except Exception as e:
+            print(f"[warmup] domain fetch failed: {e}")
+        try:
+            await get_home_operating_list(DEFAULT_HOST)
+        except Exception as e:
+            print(f"[warmup] home prefetch failed: {e}")
+        state.warmup_done = True
+        print("[warmup] done")

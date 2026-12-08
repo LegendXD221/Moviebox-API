@@ -3,15 +3,13 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse, Response
 import state
 import upstream
-from config import PLAYER_HEADERS
+from config import PLAYER_HEADERS, PROXY_CHUNK_SIZE
 from helpers import srt_to_vtt, pick_mp4_stream
 
 router = APIRouter()
 
 
-@router.get("/api/stream/{subject_id}")
-async def get_stream_sources(subject_id: str, detail_path: str, se: int = 1, ep: int = 1):
-    stream = await upstream.resolve_stream(subject_id, detail_path, se, ep)
+def _stream_to_sources(stream: dict, se: int, ep: int) -> dict:
     data = stream["data"]
     has_resource = data.get("hasResource", False)
     streams = [
@@ -29,19 +27,28 @@ async def get_stream_sources(subject_id: str, detail_path: str, se: int = 1, ep:
     resolved_ep = stream.get("resolved_ep", ep)
     fell_back = (resolved_se != se) or (resolved_ep != ep)
     return {
-        "subject_id": subject_id,
-        "se": resolved_se,
-        "ep": resolved_ep,
-        "requested_se": se,
-        "requested_ep": ep,
-        "fell_back_to_movie": fell_back,
         "has_resource": has_resource,
         "sources": streams,
         "hls": data.get("hls", []) or [],
         "dash": data.get("dash", []) or [],
         "free_episodes": data.get("freeNum"),
         "limited": data.get("limited", False),
-        "note": None if has_resource else "No stream found for this episode.",
+        "se": resolved_se,
+        "ep": resolved_ep,
+        "requested_se": se,
+        "requested_ep": ep,
+        "fell_back_to_movie": fell_back,
+    }
+
+
+@router.get("/api/stream/{subject_id}")
+async def get_stream_sources(subject_id: str, detail_path: str, se: int = 1, ep: int = 1):
+    stream = await upstream.resolve_stream(subject_id, detail_path, se, ep)
+    payload = _stream_to_sources(stream, se, ep)
+    return {
+        "subject_id": subject_id,
+        **payload,
+        "note": None if payload["has_resource"] else "No stream found for this episode.",
     }
 
 
@@ -55,6 +62,28 @@ async def get_captions(subject_id: str, detail_path: str, se: int = 1, ep: int =
         "ep": stream.get("resolved_ep", ep),
         "count": len(captions),
         "captions": captions,
+    }
+
+
+@router.get("/api/stream/{subject_id}/everything")
+async def get_stream_everything(subject_id: str, detail_path: str, se: int = 1, ep: int = 1):
+    """One-shot bundle: stream sources + captions.
+
+    This is the endpoint the /watch page hits on open. Internally both the
+    stream and the captions are served from cache whenever possible, and when
+    they're not, the captions call reuses the already-resolved stream object
+    so we don't pay the upstream round-trip twice.
+    """
+    stream, captions = await upstream.resolve_stream_and_captions(
+        subject_id, detail_path, se, ep
+    )
+    payload = _stream_to_sources(stream, se, ep)
+    return {
+        "subject_id": subject_id,
+        **payload,
+        "captions": captions,
+        "caption_count": len(captions),
+        "note": None if payload["has_resource"] else "No stream found for this episode.",
     }
 
 
@@ -89,7 +118,9 @@ async def proxy_stream(
 
     async def body_iter():
         try:
-            async for chunk in upstream_resp.aiter_bytes(64 * 1024):
+            # 1MB chunks: ~16x fewer yields than the old 64KB default. Fewer
+            # syscalls + fewer task switches = lower CPU per byte streamed.
+            async for chunk in upstream_resp.aiter_bytes(PROXY_CHUNK_SIZE):
                 yield chunk
         finally:
             await upstream_resp.aclose()
@@ -100,6 +131,9 @@ async def proxy_stream(
                   "content-range", "etag", "last-modified")
         if h in upstream_resp.headers
     }
+    # Let the browser cache ranged segments aggressively — these are immutable
+    # MP4 byte ranges from a CDN. Re-fetching them on seek is pure waste.
+    fwd.setdefault("Cache-Control", "public, max-age=3600, immutable")
 
     return StreamingResponse(
         body_iter(),
@@ -125,5 +159,8 @@ async def get_subtitles_vtt(subject_id: str, lang: str, detail_path: str, se: in
     return Response(
         content=srt_to_vtt(r.text),
         media_type="text/vtt",
-        headers={"Content-Disposition": f'inline; filename="{lang}.vtt"'},
+        headers={
+            "Content-Disposition": f'inline; filename="{lang}.vtt"',
+            "Cache-Control": "public, max-age=600",
+        },
     )

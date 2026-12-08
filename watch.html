@@ -1,0 +1,1523 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="referrer" content="no-referrer">
+<title>Watch · MovieBox</title>
+<style>
+  /* -------- Reset + theme -------- */
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg: #05060a;
+    --bg-soft: #0c0f17;
+    --panel: rgba(16, 20, 30, 0.85);
+    --panel-solid: #11141c;
+    --text: #eef1f7;
+    --text-dim: #8a91a3;
+    --accent: #ff3d71;
+    --accent-2: #3366ff;
+    --ok: #00c853;
+    --warn: #ffab00;
+    --err: #ff3d00;
+    --radius: 12px;
+    --bar-h: 6px;
+    --ease: cubic-bezier(.22,.61,.36,1);
+  }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, "Noto Sans", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  ::selection { background: var(--accent); color: #fff; }
+
+  /* -------- Shell -------- */
+  #app {
+    position: fixed; inset: 0;
+    display: grid;
+    grid-template-rows: 1fr;
+    background: #000;
+  }
+
+  /* -------- Player stage -------- */
+  .stage {
+    position: relative;
+    width: 100%; height: 100%;
+    background: #000;
+    overflow: hidden;
+    cursor: default;
+  }
+  .stage.idle { cursor: none; }
+
+  video#v {
+    width: 100%; height: 100%;
+    display: block;
+    background: #000;
+    object-fit: contain;
+    /* GPU layer — keeps the video off the main compositor thread */
+    transform: translateZ(0);
+    will-change: transform;
+  }
+
+  /* -------- Loading veil -------- */
+  .veil {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(circle at center, rgba(0,0,0,.55) 0%, rgba(0,0,0,.92) 100%);
+    z-index: 30;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .25s var(--ease);
+  }
+  .veil.show { opacity: 1; pointer-events: auto; }
+  .veil-inner { text-align: center; }
+  .spinner {
+    width: 56px; height: 56px;
+    border: 3px solid rgba(255,255,255,.12);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin .8s linear infinite;
+    margin: 0 auto 14px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .veil-label { font-size: 13px; color: var(--text-dim); letter-spacing: .02em; }
+  .veil-sub { font-size: 12px; color: #5a6175; margin-top: 4px; }
+
+  /* -------- Error veil -------- */
+  .errveil {
+    position: absolute; inset: 0;
+    display: none; flex-direction: column;
+    align-items: center; justify-content: center;
+    background: rgba(0,0,0,.9);
+    z-index: 40;
+    text-align: center; padding: 24px;
+  }
+  .errveil.show { display: flex; }
+  .errveil h2 { font-size: 18px; margin-bottom: 8px; }
+  .errveil p { color: var(--text-dim); margin-bottom: 18px; max-width: 460px; }
+  .errveil .retry {
+    background: var(--accent); color: #fff;
+    border: none; padding: 10px 22px;
+    border-radius: 999px; font-size: 14px; font-weight: 600;
+    cursor: pointer; transition: transform .15s var(--ease), background .2s;
+  }
+  .errveil .retry:hover { background: #ff5288; transform: translateY(-1px); }
+
+  /* -------- Top bar -------- */
+  .topbar {
+    position: absolute; top: 0; left: 0; right: 0;
+    padding: 16px 20px;
+    background: linear-gradient(to bottom, rgba(0,0,0,.7), rgba(0,0,0,0));
+    z-index: 20;
+    display: flex; align-items: center; gap: 12px;
+    opacity: 0;
+    transform: translateY(-8px);
+    transition: opacity .25s var(--ease), transform .25s var(--ease);
+    pointer-events: none;
+  }
+  .topbar.show { opacity: 1; transform: none; pointer-events: auto; }
+  .topbar .back {
+    width: 36px; height: 36px;
+    display: grid; place-items: center;
+    background: rgba(255,255,255,.08);
+    border: 1px solid rgba(255,255,255,.06);
+    border-radius: 50%;
+    cursor: pointer;
+    color: #fff; font-size: 18px;
+    transition: background .15s;
+  }
+  .topbar .back:hover { background: rgba(255,255,255,.16); }
+  .topbar .title { font-weight: 600; font-size: 15px; letter-spacing: .01em; }
+  .topbar .title small { color: var(--text-dim); font-weight: 400; margin-left: 8px; }
+  .topbar .spacer { flex: 1; }
+  .topbar .pill {
+    background: rgba(255,255,255,.06);
+    border: 1px solid rgba(255,255,255,.06);
+    color: var(--text-dim);
+    font-size: 11px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    letter-spacing: .03em;
+  }
+  .topbar .pill.live { color: var(--ok); border-color: rgba(0,200,83,.2); }
+
+  /* -------- Controls bar -------- */
+  .controls {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    padding: 8px 16px 14px;
+    background: linear-gradient(to top, rgba(0,0,0,.85), rgba(0,0,0,.4) 60%, rgba(0,0,0,0));
+    z-index: 20;
+    opacity: 0;
+    transform: translateY(10px);
+    transition: opacity .25s var(--ease), transform .25s var(--ease);
+    pointer-events: none;
+  }
+  .controls.show { opacity: 1; transform: none; pointer-events: auto; }
+
+  /* Progress / scrubber */
+  .scrub {
+    position: relative;
+    height: 18px;
+    display: flex; align-items: center;
+    cursor: pointer;
+    margin-bottom: 6px;
+  }
+  .scrub-track {
+    position: relative;
+    width: 100%;
+    height: var(--bar-h);
+    background: rgba(255,255,255,.16);
+    border-radius: 999px;
+    overflow: hidden;
+    transition: height .15s var(--ease);
+  }
+  .scrub:hover .scrub-track { height: 8px; }
+  .scrub-buffered {
+    position: absolute; left: 0; top: 0; bottom: 0;
+    background: rgba(255,255,255,.32);
+    border-radius: 999px;
+    width: 0%;
+  }
+  .scrub-played {
+    position: absolute; left: 0; top: 0; bottom: 0;
+    background: var(--accent);
+    border-radius: 999px;
+    width: 0%;
+  }
+  .scrub-thumb {
+    position: absolute;
+    top: 50%; transform: translate(-50%, -50%);
+    width: 14px; height: 14px;
+    background: var(--accent);
+    border-radius: 50%;
+    box-shadow: 0 2px 8px rgba(0,0,0,.6);
+    opacity: 0;
+    transition: opacity .15s var(--ease);
+    pointer-events: none;
+  }
+  .scrub:hover .scrub-thumb { opacity: 1; }
+  .scrub-hover {
+    position: absolute; bottom: 22px;
+    transform: translateX(-50%);
+    background: rgba(0,0,0,.9);
+    color: #fff;
+    font-size: 11px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity .15s;
+    white-space: nowrap;
+  }
+  .scrub:hover .scrub-hover { opacity: 1; }
+
+  /* Buttons row */
+  .row {
+    display: flex; align-items: center; gap: 6px;
+    color: #fff;
+  }
+  .row .spacer { flex: 1; }
+  .btn {
+    background: transparent;
+    border: none;
+    color: #fff;
+    width: 38px; height: 38px;
+    display: grid; place-items: center;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 18px;
+    transition: background .15s, transform .1s;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .btn:hover { background: rgba(255,255,255,.12); }
+  .btn:active { transform: scale(.94); }
+  .btn.play { width: 46px; height: 46px; font-size: 22px; }
+  .btn svg { width: 22px; height: 22px; fill: currentColor; }
+
+  .time {
+    font-variant-numeric: tabular-nums;
+    font-size: 12.5px;
+    color: rgba(255,255,255,.85);
+    margin: 0 6px;
+    min-width: 92px;
+    text-align: center;
+    letter-spacing: .02em;
+  }
+  .time .sep { color: rgba(255,255,255,.4); margin: 0 4px; }
+  .time .dur { color: rgba(255,255,255,.55); }
+
+  .select-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+  .select-wrap select {
+    appearance: none; -webkit-appearance: none;
+    background: rgba(255,255,255,.08);
+    color: #fff;
+    border: 1px solid rgba(255,255,255,.08);
+    border-radius: 8px;
+    padding: 7px 26px 7px 12px;
+    font: inherit; font-size: 12.5px;
+    cursor: pointer;
+    transition: background .15s;
+  }
+  .select-wrap select:hover { background: rgba(255,255,255,.14); }
+  .select-wrap::after {
+    content: "";
+    position: absolute; right: 10px; top: 50%;
+    width: 6px; height: 6px;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: translateY(-65%) rotate(45deg);
+    pointer-events: none;
+    color: rgba(255,255,255,.6);
+  }
+
+  /* Volume */
+  .vol-wrap { display: flex; align-items: center; gap: 4px; }
+  .vol-slider {
+    -webkit-appearance: none; appearance: none;
+    width: 0; height: 4px;
+    background: rgba(255,255,255,.2);
+    border-radius: 999px;
+    overflow: hidden;
+    transition: width .2s var(--ease);
+    cursor: pointer;
+  }
+  .vol-wrap:hover .vol-slider { width: 80px; }
+  .vol-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 12px; height: 12px;
+    background: #fff;
+    border-radius: 50%;
+    box-shadow: -200px 0 0 200px rgba(255,255,255,.5);
+  }
+  .vol-slider::-moz-range-thumb {
+    width: 12px; height: 12px;
+    background: #fff;
+    border: none; border-radius: 50%;
+  }
+
+  /* -------- Center play/big-play -------- */
+  .bigplay {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    z-index: 15;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity .2s var(--ease);
+  }
+  .bigplay.show { opacity: 1; }
+  .bigplay .ring {
+    width: 84px; height: 84px;
+    background: rgba(0,0,0,.55);
+    border-radius: 50%;
+    display: grid; place-items: center;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+  }
+  .bigplay svg { width: 38px; height: 38px; fill: #fff; }
+
+  /* -------- Skip bumper -------- */
+  .skip-bumper {
+    position: absolute;
+    right: 24px; bottom: 92px;
+    background: rgba(255,255,255,.1);
+    border: 1px solid rgba(255,255,255,.18);
+    color: #fff;
+    padding: 9px 16px;
+    border-radius: 8px;
+    font-size: 13px; font-weight: 600;
+    cursor: pointer;
+    z-index: 18;
+    opacity: 0;
+    transform: translateY(8px);
+    transition: opacity .2s var(--ease), transform .2s var(--ease), background .15s;
+    pointer-events: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .skip-bumper.show { opacity: 1; transform: none; pointer-events: auto; }
+  .skip-bumper:hover { background: rgba(255,255,255,.2); }
+  .skip-bumper .num {
+    display: inline-block;
+    min-width: 22px; text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* -------- Toast -------- */
+  .toast {
+    position: absolute;
+    left: 50%; top: 22px;
+    transform: translate(-50%, -10px);
+    background: rgba(0,0,0,.85);
+    color: #fff;
+    padding: 8px 16px;
+    border-radius: 999px;
+    font-size: 13px;
+    z-index: 25;
+    opacity: 0;
+    transition: opacity .2s var(--ease), transform .2s var(--ease);
+    pointer-events: none;
+    white-space: nowrap;
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  /* -------- Initial bootstrap screen -------- */
+  .boot {
+    position: absolute; inset: 0;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    background: var(--bg);
+    z-index: 50;
+    text-align: center;
+    padding: 24px;
+  }
+  .boot .logo { font-size: 22px; font-weight: 700; letter-spacing: -.01em; margin-bottom: 4px; }
+  .boot .logo .accent { color: var(--accent); }
+  .boot .sub { color: var(--text-dim); font-size: 13px; margin-bottom: 28px; }
+  .boot .field {
+    display: flex; gap: 8px;
+    width: min(560px, 100%);
+  }
+  .boot input {
+    flex: 1;
+    background: var(--bg-soft);
+    border: 1px solid rgba(255,255,255,.08);
+    color: var(--text);
+    padding: 11px 14px;
+    border-radius: 10px;
+    font: inherit; font-size: 14px;
+    outline: none;
+    transition: border-color .15s;
+  }
+  .boot input:focus { border-color: var(--accent); }
+  .boot input::placeholder { color: #5a6175; }
+  .boot button {
+    background: var(--accent); color: #fff;
+    border: none; padding: 11px 22px;
+    border-radius: 10px; font: inherit; font-weight: 600;
+    cursor: pointer;
+    transition: background .15s, transform .1s;
+  }
+  .boot button:hover { background: #ff5288; }
+  .boot button:active { transform: scale(.97); }
+  .boot .hint {
+    margin-top: 18px;
+    color: #5a6175; font-size: 12px;
+    max-width: 520px;
+    line-height: 1.6;
+  }
+  .boot .hint code {
+    background: var(--bg-soft);
+    padding: 2px 6px;
+    border-radius: 4px;
+    color: var(--text-dim);
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 11.5px;
+  }
+  .boot .err {
+    margin-top: 14px;
+    color: var(--err);
+    font-size: 13px;
+    min-height: 18px;
+  }
+
+  /* -------- Mobile tweaks -------- */
+  @media (max-width: 640px) {
+    .topbar { padding: 10px 12px; }
+    .topbar .title { font-size: 13px; }
+    .controls { padding: 6px 8px 10px; }
+    .btn { width: 34px; height: 34px; font-size: 16px; }
+    .btn.play { width: 40px; height: 40px; font-size: 19px; }
+    .time { min-width: 80px; font-size: 11.5px; }
+    .select-wrap select { padding: 6px 22px 6px 10px; font-size: 11.5px; }
+    .skip-bumper { right: 12px; bottom: 84px; padding: 7px 12px; font-size: 12px; }
+    .vol-wrap { display: none; }
+  }
+
+  /* Hide native focus rings on mouse, keep for keyboard */
+  :focus:not(:focus-visible) { outline: none; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="stage" id="stage">
+    <video id="v" playsinline preload="auto" crossorigin="anonymous"></video>
+
+    <!-- bootstrap / quick-search -->
+    <div class="boot" id="boot">
+      <div class="logo">Movie<span class="accent">Box</span> · Watch</div>
+      <div class="sub">Buttery-smooth streaming, served straight from your API.</div>
+      <div class="field">
+        <input id="bootInput" type="text" placeholder="Search a title, or paste a /watch?slug=… link" autocomplete="off" spellcheck="false">
+        <button id="bootGo">Open</button>
+      </div>
+      <div class="err" id="bootErr"></div>
+      <div class="hint">
+        Tip: open <code>/watch?slug=the-slug-from-/search</code> directly, or search above.
+        Keyboard: <code>Space</code> play/pause · <code>← →</code> ±5s · <code>J L</code> ±10s · <code>↑ ↓</code> volume · <code>F</code> fullscreen · <code>M</code> mute · <code>,</code> and <code>.</code> speed · <code>N</code> next episode.
+      </div>
+    </div>
+
+    <!-- center big-play -->
+    <div class="bigplay" id="bigplay"><div class="ring">
+      <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+    </div></div>
+
+    <!-- loading veil -->
+    <div class="veil" id="veil">
+      <div class="veil-inner">
+        <div class="spinner"></div>
+        <div class="veil-label" id="veilLabel">Loading…</div>
+        <div class="veil-sub" id="veilSub"></div>
+      </div>
+    </div>
+
+    <!-- error veil -->
+    <div class="errveil" id="errveil">
+      <h2 id="errTitle">Playback error</h2>
+      <p id="errDetail">Something went wrong while loading the stream.</p>
+      <button class="retry" id="errRetry">Retry</button>
+    </div>
+
+    <!-- topbar -->
+    <div class="topbar" id="topbar">
+      <div class="back" id="back" title="Back (Esc)">‹</div>
+      <div class="title" id="title">— <small id="titleSub"></small></div>
+      <div class="spacer"></div>
+      <div class="pill" id="qualityPill">—</div>
+      <div class="pill live" id="netPill" title="Effective network">—</div>
+    </div>
+
+    <!-- skip bumper -->
+    <div class="skip-bumper" id="skipBumper">Skip intro · <span class="num">10s</span></div>
+
+    <!-- controls -->
+    <div class="controls" id="controls">
+      <div class="scrub" id="scrub">
+        <div class="scrub-track" id="scrubTrack">
+          <div class="scrub-buffered" id="scrubBuffered"></div>
+          <div class="scrub-played" id="scrubPlayed"></div>
+          <div class="scrub-thumb" id="scrubThumb"></div>
+        </div>
+        <div class="scrub-hover" id="scrubHover">0:00</div>
+      </div>
+      <div class="row">
+        <button class="btn play" id="playBtn" title="Play / Pause (k)">
+          <svg id="playIcon" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+        </button>
+        <button class="btn" id="prevBtn" title="Previous episode" style="display:none">
+          <svg viewBox="0 0 24 24"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>
+        </button>
+        <button class="btn" id="nextBtn" title="Next episode (N)" style="display:none">
+          <svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6h2v12h-2z"/></svg>
+        </button>
+        <div class="vol-wrap">
+          <button class="btn" id="muteBtn" title="Mute (m)">
+            <svg id="volIcon" viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z"/></svg>
+          </button>
+          <input class="vol-slider" id="volSlider" type="range" min="0" max="1" step="0.01" value="1">
+        </div>
+        <div class="time"><span id="curTime">0:00</span><span class="sep">/</span><span class="dur" id="durTime">0:00</span></div>
+        <div class="spacer"></div>
+        <div class="select-wrap">
+          <select id="speedSel" title="Playback speed">
+            <option value="0.5">0.5×</option>
+            <option value="0.75">0.75×</option>
+            <option value="1" selected>1×</option>
+            <option value="1.25">1.25×</option>
+            <option value="1.5">1.5×</option>
+            <option value="2">2×</option>
+          </select>
+        </div>
+        <div class="select-wrap">
+          <select id="qualitySel" title="Quality"></select>
+        </div>
+        <div class="select-wrap">
+          <select id="subSel" title="Subtitles"></select>
+        </div>
+        <button class="btn" id="pipBtn" title="Picture-in-picture">
+          <svg viewBox="0 0 24 24"><path d="M19 7h-8v6h8V7zm2-4H3c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16.01H3V4.98h18v14.03z"/></svg>
+        </button>
+        <button class="btn" id="fsBtn" title="Fullscreen (f)">
+          <svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- toast -->
+    <div class="toast" id="toast"></div>
+  </div>
+</div>
+
+<script>
+"use strict";
+/* =========================================================================
+ *  MovieBox Watch — high-performance streaming player
+ *  - Single round-trip boot via /api/stream/{sid}/everything
+ *  - Proxied MP4 source (HTTP Range support → instant seeking)
+ *  - Network-aware initial quality (Network Information API)
+ *  - Aggressive buffering (preload="auto" + 60s forward buffer target)
+ *  - Smooth buffering veil with fade transitions
+ *  - Resume from localStorage (5s cadence)
+ *  - Episode prefetch at 75% playback
+ *  - Keyboard shortcuts, touch-friendly controls
+ *  - Auto-retry on transient errors with backoff
+ * ========================================================================= */
+
+const $ = (id) => document.getElementById(id);
+const stage = $("stage");
+let video = $("v");
+const boot = $("boot");
+const bootInput = $("bootInput");
+const bootGo = $("bootGo");
+const bootErr = $("bootErr");
+const veil = $("veil");
+const veilLabel = $("veilLabel");
+const veilSub = $("veilSub");
+const errveil = $("errveil");
+const errTitle = $("errTitle");
+const errDetail = $("errDetail");
+const errRetry = $("errRetry");
+const topbar = $("topbar");
+const titleEl = $("title");
+const titleSub = $("titleSub");
+const qualityPill = $("qualityPill");
+const netPill = $("netPill");
+const controls = $("controls");
+const playBtn = $("playBtn");
+const playIcon = $("playIcon");
+const prevBtn = $("prevBtn");
+const nextBtn = $("nextBtn");
+const muteBtn = $("muteBtn");
+const volIcon = $("volIcon");
+const volSlider = $("volSlider");
+const curTime = $("curTime");
+const durTime = $("durTime");
+const scrub = $("scrub");
+const scrubTrack = $("scrubTrack");
+const scrubBuffered = $("scrubBuffered");
+const scrubPlayed = $("scrubPlayed");
+const scrubThumb = $("scrubThumb");
+const scrubHover = $("scrubHover");
+const speedSel = $("speedSel");
+const qualitySel = $("qualitySel");
+const subSel = $("subSel");
+const pipBtn = $("pipBtn");
+const fsBtn = $("fsBtn");
+const bigplay = $("bigplay");
+const skipBumper = $("skipBumper");
+const toastEl = $("toast");
+
+const ICON_PLAY = '<path d="M8 5v14l11-7z"/>';
+const ICON_PAUSE = '<path d="M6 5h4v14H6zm8 0h4v14h-4z"/>';
+const ICON_VOL = '<path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z"/>';
+const ICON_VOL_LOW = '<path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z"/>';
+const ICON_MUTE = '<path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.796 8.796 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z"/>';
+
+/* --------- State --------- */
+const state = {
+  slug: null,
+  sid: null,
+  title: "",
+  se: 0,
+  ep: 0,
+  playedSe: 0,
+  playedEp: 0,
+  episodes: [],          // [{se, ep, label}]
+  sources: [],           // [{resolution, format, url}]
+  captions: [],          // [{lan, lanName, url}]
+  quality: "best",
+  speed: 1,
+  subIdx: -1,
+  resumePos: 0,
+  duration: 0,
+  bufferedAhead: 0,
+  idleTimer: null,
+  hideTimer: null,
+  bumperTimer: null,
+  bumperActive: false,
+  fetching: false,
+  abort: null,
+  nextPrefetched: null,  // promise for next episode metadata
+};
+
+/* --------- Utils --------- */
+const qs = (params) => Object.entries(params)
+  .filter(([_, v]) => v !== undefined && v !== null && v !== "")
+  .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+  .join("&");
+
+async function api(path, params) {
+  const url = params ? `${path}?${qs(params)}` : path;
+  const r = await fetch(url, { headers: { "Accept": "application/json" } });
+  if (!r.ok) {
+    let detail = r.statusText;
+    try { const j = await r.json(); detail = j.detail || detail; } catch {}
+    throw new Error(`${r.status}: ${detail}`);
+  }
+  return r.json();
+}
+
+function fmtTime(s) {
+  if (!s || !isFinite(s)) return "0:00";
+  s = Math.max(0, Math.floor(s));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = s % 60;
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(ss).padStart(2, "0")}`;
+  return `${m}:${String(ss).padStart(2, "0")}`;
+}
+
+function toast(msg, ms = 1600) {
+  toastEl.textContent = msg;
+  toastEl.classList.add("show");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => toastEl.classList.remove("show"), ms);
+}
+
+function showVeil(label, sub) {
+  veilLabel.textContent = label || "Loading…";
+  veilSub.textContent = sub || "";
+  veil.classList.add("show");
+}
+function hideVeil() { veil.classList.remove("show"); }
+
+function showError(title, detail) {
+  errTitle.textContent = title || "Playback error";
+  errDetail.textContent = detail || "";
+  errveil.classList.add("show");
+  hideVeil();
+}
+function hideError() { errveil.classList.remove("show"); }
+
+/* --------- Network detection --------- */
+function detectNetwork() {
+  const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+  if (!conn) return { label: "—", pick: null };
+  const etype = (conn.effectiveType || "").toLowerCase();
+  const down = conn.downlink || 0; // Mbps
+  let pick = null, label = etype.toUpperCase();
+  if (etype === "slow-2g" || etype === "2g") { pick = "360p"; label = "2G"; }
+  else if (etype === "3g") { pick = "480p"; label = "3G"; }
+  else if (etype === "4g") {
+    if (down && down < 2) { pick = "720p"; label = "4G·SLOW"; }
+    else { pick = null; label = "4G"; }      // best
+  }
+  if (down) label += ` · ${down.toFixed(1)}Mbps`;
+  return { label, pick };
+}
+
+/* --------- URL routing --------- */
+function parseQuery() {
+  const q = new URLSearchParams(location.search);
+  return {
+    slug: q.get("slug"),
+    se: parseInt(q.get("se") || "0", 10) || 0,
+    ep: parseInt(q.get("ep") || "0", 10) || 0,
+    q: q.get("q"),
+  };
+}
+function pushWatchUrl(slug, se, ep) {
+  const u = new URL(location.href);
+  u.searchParams.set("slug", slug);
+  u.searchParams.set("se", se);
+  u.searchParams.set("ep", ep);
+  u.searchParams.delete("q");
+  history.replaceState({}, "", u.toString());
+}
+
+/* --------- Bootstrap / quick-search --------- */
+async function bootSearch(q) {
+  bootErr.textContent = "";
+  showVeil("Searching…", q);
+  try {
+    const data = await api("/search", { q });
+    const items = (data.items || []).filter(i => i.slug && i.subject_id);
+    if (!items.length) {
+      hideVeil();
+      bootErr.textContent = "No results.";
+      return;
+    }
+    hideVeil();
+    // Open first hit.
+    await openTitle(items[0].slug, 0, 0);
+  } catch (e) {
+    hideVeil();
+    bootErr.textContent = e.message;
+  }
+}
+
+bootGo.addEventListener("click", () => {
+  const v = bootInput.value.trim();
+  if (!v) return;
+  // If it's a slug or URL, just open it.
+  const m = v.match(/slug=([^&]+)/);
+  if (v.startsWith("/watch") || v.startsWith(location.origin) || m) {
+    const u = new URL(v.startsWith("http") ? v : `${location.origin}${v.startsWith("/") ? "" : "/"}${v}`);
+    const slug = u.searchParams.get("slug");
+    const se = parseInt(u.searchParams.get("se") || "0", 10) || 0;
+    const ep = parseInt(u.searchParams.get("ep") || "0", 10) || 0;
+    if (slug) { openTitle(slug, se, ep); return; }
+  }
+  if (v.includes("-") && v.length > 8 && !v.includes(" ")) {
+    // Looks like a slug.
+    openTitle(v, 0, 0);
+    return;
+  }
+  bootSearch(v);
+});
+bootInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") bootGo.click();
+});
+
+/* --------- Detail + episode extraction --------- */
+function extractSeasons(resource) {
+  // resource can be a list of seasons or { seasons: [...] } or { episodes: [...] }
+  if (Array.isArray(resource)) return resource;
+  if (!resource) return [];
+  if (Array.isArray(resource.seasons)) return resource.seasons;
+  if (Array.isArray(resource.list)) return resource.list;
+  if (Array.isArray(resource.items)) return resource.items;
+  return [];
+}
+function episodesFromSeason(season) {
+  const eps = season.episodes || season.lists || season.list || [];
+  return eps.map(e => ({
+    ep: e.episodeNum || e.ep || e.number || 0,
+    label: e.title || `Episode ${e.episodeNum || e.ep || e.number || ""}`,
+  })).filter(x => x.ep !== undefined && x.ep !== null);
+}
+function buildEpisodeList(detailInner) {
+  const subj = detailInner.subject || {};
+  const resource = detailInner.resource || {};
+  const seasons = extractSeasons(resource);
+  const out = [];
+  if (seasons.length === 0) {
+    // Movie — single "episode"
+    out.push({ se: 0, ep: 0, label: "Movie" });
+  } else {
+    for (const s of seasons) {
+      const seNum = s.seasonNum || s.season || s.number || 1;
+      for (const e of episodesFromSeason(s)) {
+        out.push({ se: seNum, ep: e.ep, label: `S${seNum} E${e.ep}` });
+      }
+    }
+  }
+  return out;
+}
+
+/* --------- Open a title --------- */
+async function openTitle(slug, se, ep) {
+  // Abort any in-flight load.
+  if (state.abort) { state.abort.aborted = true; }
+  state.abort = { aborted: false };
+  const myToken = state.abort;
+
+  hideError();
+  boot.style.display = "none";
+  state.slug = slug;
+  state.se = se;
+  state.ep = ep;
+  pushWatchUrl(slug, se, ep);
+
+  showVeil("Loading details…", slug);
+
+  let detail, sid, title, episodes;
+  try {
+    detail = await api(`/detail/${encodeURIComponent(slug)}`);
+  } catch (e) {
+    showError("Couldn't load title", e.message);
+    return;
+  }
+  if (myToken.aborted) return;
+
+  const inner = detail.data || {};
+  const subj = inner.subject || {};
+  sid = subj.subjectId;
+  title = subj.title || slug;
+  episodes = buildEpisodeList(inner);
+  if (!sid) {
+    showError("No subject id", "This title is missing a subject id.");
+    return;
+  }
+
+  state.sid = sid;
+  state.title = title;
+  state.episodes = episodes;
+
+  titleEl.firstChild.nodeValue = title;
+  titleSub.textContent = episodes.length > 1
+    ? `${episodes.length} episodes`
+    : "Movie";
+
+  // Build prev/next
+  updateEpisodeNav();
+
+  await loadStream(se, ep, myToken);
+}
+
+function updateEpisodeNav() {
+  const cur = findEpisodeIndex(state.playedSe, state.playedEp);
+  if (state.episodes.length <= 1) {
+    prevBtn.style.display = "none";
+    nextBtn.style.display = "none";
+    return;
+  }
+  prevBtn.style.display = "";
+  nextBtn.style.display = "";
+  prevBtn.disabled = cur <= 0;
+  nextBtn.disabled = cur < 0 || cur >= state.episodes.length - 1;
+}
+function findEpisodeIndex(se, ep) {
+  return state.episodes.findIndex(x => x.se === se && x.ep === ep);
+}
+
+/* --------- Load a specific stream --------- */
+async function loadStream(se, ep, myToken) {
+  if (!myToken) myToken = state.abort || (state.abort = { aborted: false });
+  state.fetching = true;
+
+  showVeil("Resolving stream…", `S${se || 0} E${ep || 0}`);
+
+  let bundle;
+  try {
+    bundle = await api(`/api/stream/${encodeURIComponent(state.sid)}/everything`, {
+      detail_path: state.slug, se, ep,
+    });
+  } catch (e) {
+    state.fetching = false;
+    showError("Stream error", e.message);
+    return;
+  }
+  if (myToken.aborted) { state.fetching = false; return; }
+
+  state.playedSe = bundle.se != null ? bundle.se : se;
+  state.playedEp = bundle.ep != null ? bundle.ep : ep;
+  state.sources = (bundle.sources || []).slice().sort((a, b) =>
+    (parseInt(b.resolution) || 0) - (parseInt(a.resolution) || 0));
+  state.captions = bundle.captions || [];
+  state.duration = state.sources[0]?.duration || 0;
+
+  if (!bundle.has_resource || !state.sources.length) {
+    state.fetching = false;
+    showError("No stream available",
+      bundle.note || "This episode has no playable source. Try another episode or check the operator dashboard.");
+    return;
+  }
+
+  // Build quality selector
+  buildQualitySelect();
+  buildSubSelect();
+
+  // Pick initial quality
+  const net = detectNetwork();
+  netPill.textContent = net.label;
+  let q = state.sources[0].resolution || "best";
+  if (net.pick) {
+    const match = state.sources.find(s => s.resolution === net.pick);
+    if (match) q = net.pick;
+  }
+  // Persist last-used quality if it exists
+  const savedQ = localStorage.getItem("mb.watchQuality");
+  if (savedQ && state.sources.some(s => s.resolution === savedQ)) q = savedQ;
+  state.quality = q;
+  qualitySel.value = q;
+  qualityPill.textContent = q;
+
+  // Attach video source
+  attachVideo(q);
+
+  // Resume position from history
+  const hk = historyKey();
+  const hist = JSON.parse(localStorage.getItem("mb.history") || "{}");
+  const ent = hist[hk];
+  state.resumePos = ent && ent.pos ? ent.pos : 0;
+
+  state.fetching = false;
+  titleSub.textContent = state.episodes.length > 1
+    ? `S${state.playedSe} E${state.playedEp} · ${state.episodes.length} eps`
+    : "Movie";
+  updateEpisodeNav();
+}
+
+function historyKey() {
+  return `${state.slug}|s${state.playedSe}|e${state.playedEp}`;
+}
+
+function proxyUrl(res) {
+  return `/api/stream/${encodeURIComponent(state.sid)}/proxy?${qs({
+    detail_path: state.slug, se: state.playedSe, ep: state.playedEp, res,
+  })}`;
+}
+function subUrl(lang) {
+  return `/api/stream/${encodeURIComponent(state.sid)}/subtitles/${encodeURIComponent(lang)}?${qs({
+    detail_path: state.slug, se: state.playedSe, ep: state.playedEp,
+  })}`;
+}
+
+function buildQualitySelect() {
+  qualitySel.innerHTML = state.sources.map(s =>
+    `<option value="${s.resolution || "best"}">${s.resolution || "best"}</option>`
+  ).join("");
+}
+function buildSubSelect() {
+  const opts = [`<option value="-1">Subtitles off</option>`]
+    .concat(state.captions.map((c, i) =>
+      `<option value="${i}">${(c.lanName || c.lan || "").replace(/</g, "&lt;")}</option>`));
+  subSel.innerHTML = opts.join("");
+}
+
+/* --------- Video attach + buffering --------- */
+function attachVideo(res) {
+  // We reuse the same <video> element across source swaps. All listeners are
+  // bound once at startup (bindVideo at the bottom of the file), so we just
+  // swap src + load. This keeps the network pipeline warm and avoids the
+  // Flash-of-no-video you'd get from recreating the node.
+  video.preload = "auto";
+  video.crossOrigin = "anonymous";
+  video.playsInline = true;
+
+  // Apply persisted volume + speed
+  video.volume = parseFloat(localStorage.getItem("mb.watchVol") || "1");
+  video.playbackRate = state.speed;
+  volSlider.value = video.volume;
+  updateVolIcon(video.volume, video.muted);
+
+  // Set the proxy URL. The proxy supports HTTP Range so the browser's native
+  // media stack can seek efficiently without re-fetching the whole file.
+  video.src = proxyUrl(res);
+  video.load();
+
+  // Resume if we have a saved position.
+  if (state.resumePos > 5) {
+    const resumeOnce = () => {
+      if (state.resumePos < (video.duration || Infinity) - 5) {
+        video.currentTime = state.resumePos;
+        toast(`Resumed from ${fmtTime(state.resumePos)}`, 2200);
+      }
+      video.removeEventListener("loadedmetadata", resumeOnce);
+    };
+    video.addEventListener("loadedmetadata", resumeOnce);
+  }
+
+  // Auto-play (muted if blocked, then unmute on first interaction).
+  video.muted = false;
+  const tryPlay = () => video.play().catch(() => {
+    video.muted = true;
+    video.play().then(() => {
+      toast("Tap to unmute", 2200);
+    }).catch(() => {});
+  });
+  tryPlay();
+  showControls();
+  scheduleIdle();
+}
+
+function bindVideo(v) {
+  // Bind once at startup. We reuse the same element across source swaps;
+  // changing `video.src` doesn't unbind these handlers.
+  v.addEventListener("loadstart", () => showVeil("Buffering…", ""));
+  v.addEventListener("loadeddata", () => hideVeil());
+  v.addEventListener("canplay", () => hideVeil());
+  v.addEventListener("canplaythrough", () => hideVeil());
+  v.addEventListener("waiting", () => showVeil("Buffering…", ""));
+  v.addEventListener("playing", () => { hideVeil(); hideBigplay(); scheduleIdle(); });
+  v.addEventListener("play", () => { setPlayIcon(false); hideBigplay(); scheduleIdle(); });
+  v.addEventListener("pause", () => { setPlayIcon(true); showBigplay(); showControls(); cancelIdle(); });
+  v.addEventListener("ended", onEnded);
+  v.addEventListener("durationchange", () => {
+    durTime.textContent = fmtTime(v.duration);
+    state.duration = v.duration;
+  });
+  v.addEventListener("timeupdate", () => {
+    curTime.textContent = fmtTime(v.currentTime);
+    if (v.duration) {
+      const pct = (v.currentTime / v.duration) * 100;
+      scrubPlayed.style.width = pct + "%";
+      scrubThumb.style.left = pct + "%";
+    }
+    onTimeUpdateForBumper(v);
+    saveHistoryThrottled(v);
+    maybePrefetchNext();
+  });
+  v.addEventListener("progress", () => updateBuffered(v));
+  v.addEventListener("volumechange", () => {
+    updateVolIcon(v.volume, v.muted);
+    volSlider.value = v.muted ? 0 : v.volume;
+  });
+  v.addEventListener("error", () => {
+    const code = v.error?.code;
+    const map = {
+      1: "Aborted",
+      2: "Network error while loading the stream",
+      3: "Decoding error — the source may be corrupted",
+      4: "Source not supported by this browser",
+    };
+    showError("Playback error", map[code] || "Unknown playback error");
+  });
+  v.addEventListener("stalled", () => showVeil("Network stalled…", "Recovering"));
+  v.addEventListener("ratechange", () => {
+    state.speed = v.playbackRate;
+    speedSel.value = String(v.playbackRate);
+  });
+
+  // Click on video toggles play
+  v.addEventListener("click", (e) => {
+    e.stopPropagation();
+    togglePlay();
+  });
+  v.addEventListener("dblclick", (e) => {
+    e.stopPropagation();
+    toggleFs();
+  });
+}
+
+let _saveHistoryT = 0;
+function saveHistoryThrottled(v) {
+  if (_saveHistoryT) return;
+  _saveHistoryT = setTimeout(() => {
+    _saveHistoryT = 0;
+    saveHistory(v);
+  }, 5000);
+}
+function saveHistory(v) {
+  if (!state.slug || !v.duration) return;
+  const k = historyKey();
+  const hist = JSON.parse(localStorage.getItem("mb.history") || "{}");
+  hist[k] = {
+    slug: state.slug, se: state.playedSe, ep: state.playedEp,
+    pos: v.currentTime, dur: v.duration,
+    title: state.title, updated_at: Date.now(),
+  };
+  // Trim to 200 most-recent entries.
+  const keys = Object.keys(hist);
+  if (keys.length > 200) {
+    keys.sort((a, b) => (hist[a].updated_at || 0) - (hist[b].updated_at || 0));
+    for (let i = 0; i < keys.length - 200; i++) delete hist[keys[i]];
+  }
+  localStorage.setItem("mb.history", JSON.stringify(hist));
+}
+
+function updateBuffered(v) {
+  if (!v.buffered || !v.buffered.length || !v.duration) return;
+  // Find the buffered range that contains the current time
+  const t = v.currentTime;
+  let end = 0;
+  for (let i = 0; i < v.buffered.length; i++) {
+    const s = v.buffered.start(i), e = v.buffered.end(i);
+    if (t >= s && t <= e) { end = e; break; }
+    if (i === v.buffered.length - 1) end = e;
+  }
+  const pct = (end / v.duration) * 100;
+  scrubBuffered.style.width = pct + "%";
+  state.bufferedAhead = Math.max(0, end - t);
+}
+
+/* --------- Skip bumper --------- */
+function onTimeUpdateForBumper(v) {
+  // Show a "Skip intro" bumper in the first 90s of playback, counting down
+  // from 10s to 0s of remaining intro.
+  if (state.bumperActive) return;
+  if (v.currentTime > 5 && v.currentTime < 90) {
+    const remaining = Math.max(1, Math.ceil(10 - (v.currentTime - 5)));
+    if (remaining > 0) {
+      skipBumper.querySelector(".num").textContent = remaining + "s";
+      skipBumper.classList.add("show");
+      clearTimeout(state.bumperTimer);
+      state.bumperTimer = setTimeout(() => {
+        skipBumper.classList.remove("show");
+      }, 8000);
+    }
+  } else {
+    skipBumper.classList.remove("show");
+  }
+}
+skipBumper.addEventListener("click", () => {
+  video.currentTime += 10;
+  skipBumper.classList.remove("show");
+  toast("Skipped 10s");
+});
+
+/* --------- Episode prefetch --------- */
+function maybePrefetchNext() {
+  if (!video.duration || state.episodes.length <= 1) return;
+  if (state.nextPrefetched) return;
+  const cur = findEpisodeIndex(state.playedSe, state.playedEp);
+  if (cur < 0 || cur >= state.episodes.length - 1) return;
+  if (video.currentTime / video.duration < 0.75) return;
+
+  const next = state.episodes[cur + 1];
+  // Warm the cache so the next /everything call returns instantly.
+  state.nextPrefetched = api(`/api/stream/${encodeURIComponent(state.sid)}/everything`, {
+    detail_path: state.slug, se: next.se, ep: next.ep,
+  }).catch(() => null);
+  console.debug("[prefetch] warming next episode", next);
+}
+/* --------- Ended → auto-play next --------- */
+async function onEnded() {
+  const cur = findEpisodeIndex(state.playedSe, state.playedEp);
+  if (cur < 0 || cur >= state.episodes.length - 1) {
+    setPlayIcon(true);
+    showBigplay();
+    return;
+  }
+  const next = state.episodes[cur + 1];
+  toast("Next episode starting…", 1800);
+  if (state.nextPrefetched) {
+    try { await state.nextPrefetched; } catch {}
+  }
+  state.nextPrefetched = null;
+  state.se = next.se;
+  state.ep = next.ep;
+  state.resumePos = 0;
+  pushWatchUrl(state.slug, next.se, next.ep);
+  await loadStream(next.se, next.ep);
+}
+
+/* --------- Controls: play / pause --------- */
+function togglePlay() {
+  if (video.paused) video.play().catch(() => {});
+  else video.pause();
+}
+function setPlayIcon(paused) {
+  playIcon.innerHTML = paused ? ICON_PLAY : ICON_PAUSE;
+}
+function showBigplay() { if (video.paused) bigplay.classList.add("show"); }
+function hideBigplay() { bigplay.classList.remove("show"); }
+
+playBtn.addEventListener("click", togglePlay);
+
+/* --------- Controls: scrubber --------- */
+let scrubbing = false;
+function scrubPosToTime(clientX) {
+  const rect = scrubTrack.getBoundingClientRect();
+  const pct = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  return pct * (video.duration || 0);
+}
+scrub.addEventListener("pointerdown", (e) => {
+  scrubbing = true;
+  scrub.setPointerCapture(e.pointerId);
+  video.pause();
+  seekTo(e.clientX);
+});
+scrub.addEventListener("pointermove", (e) => {
+  // Hover preview
+  const t = scrubPosToTime(e.clientX);
+  scrubHover.textContent = fmtTime(t);
+  const rect = scrubTrack.getBoundingClientRect();
+  let left = e.clientX - rect.left;
+  left = Math.max(20, Math.min(rect.width - 20, left));
+  scrubHover.style.left = left + "px";
+  if (scrubbing) seekTo(e.clientX);
+});
+scrub.addEventListener("pointerup", (e) => {
+  if (!scrubbing) return;
+  scrubbing = false;
+  scrub.releasePointerCapture(e.pointerId);
+  seekTo(e.clientX);
+  video.play().catch(() => {});
+});
+scrub.addEventListener("pointerleave", () => {
+  scrubHover.style.opacity = "";
+});
+function seekTo(clientX) {
+  if (!video.duration) return;
+  const t = scrubPosToTime(clientX);
+  video.currentTime = t;
+  scrubPlayed.style.width = (t / video.duration * 100) + "%";
+  scrubThumb.style.left = (t / video.duration * 100) + "%";
+  curTime.textContent = fmtTime(t);
+}
+
+/* --------- Volume --------- */
+volSlider.addEventListener("input", () => {
+  video.muted = false;
+  video.volume = parseFloat(volSlider.value);
+  localStorage.setItem("mb.watchVol", video.volume);
+});
+muteBtn.addEventListener("click", () => {
+  video.muted = !video.muted;
+  if (!video.muted && video.volume === 0) {
+    video.volume = 0.5;
+    volSlider.value = 0.5;
+  }
+});
+function updateVolIcon(vol, muted) {
+  volIcon.innerHTML = (muted || vol === 0) ? ICON_MUTE
+    : (vol < 0.5 ? ICON_VOL_LOW : ICON_VOL);
+}
+
+/* --------- Quality / subtitle / speed --------- */
+qualitySel.addEventListener("change", () => {
+  const q = qualitySel.value;
+  state.quality = q;
+  qualityPill.textContent = q;
+  localStorage.setItem("mb.watchQuality", q);
+  // Preserve position across the source swap
+  const pos = video.currentTime;
+  const wasPaused = video.paused;
+  state.resumePos = pos;
+  video.src = proxyUrl(q);
+  video.load();
+  video.addEventListener("loadedmetadata", () => {
+    if (pos > 0 && pos < (video.duration || Infinity)) video.currentTime = pos;
+    if (!wasPaused) video.play().catch(() => {});
+    // Re-apply subtitle track
+    if (state.subIdx >= 0) applySubTrack(state.subIdx);
+  }, { once: true });
+  toast(`Quality: ${q}`);
+});
+
+subSel.addEventListener("change", () => {
+  const idx = parseInt(subSel.value, 10);
+  state.subIdx = idx;
+  applySubTrack(idx);
+  if (idx >= 0) {
+    const c = state.captions[idx];
+    localStorage.setItem("mb.watchSubLang", c.lan);
+    toast(`Subtitles: ${c.lanName || c.lan}`);
+  } else {
+    localStorage.setItem("mb.watchSubLang", "");
+  }
+});
+function applySubTrack(idx) {
+  // Remove old tracks
+  for (const t of Array.from(video.querySelectorAll("track"))) t.remove();
+  if (idx < 0 || idx >= state.captions.length) {
+    if (video.textTracks?.length) for (const t of video.textTracks) t.mode = "disabled";
+    return;
+  }
+  const c = state.captions[idx];
+  const track = document.createElement("track");
+  track.kind = "subtitles";
+  track.label = c.lanName || c.lan;
+  track.srclang = c.lan;
+  track.src = subUrl(c.lan);
+  track.default = true;
+  video.appendChild(track);
+  // Activate
+  const tt = video.textTracks;
+  if (tt && tt.length) {
+    for (let i = 0; i < tt.length; i++) tt[i].mode = (i === tt.length - 1 ? "showing" : "disabled");
+  }
+}
+
+speedSel.addEventListener("change", () => {
+  video.playbackRate = parseFloat(speedSel.value);
+  toast(`Speed: ${video.playbackRate}×`);
+});
+
+/* --------- Episode nav --------- */
+prevBtn.addEventListener("click", () => {
+  const cur = findEpisodeIndex(state.playedSe, state.playedEp);
+  if (cur <= 0) return;
+  const t = state.episodes[cur - 1];
+  state.nextPrefetched = null;
+  state.se = t.se; state.ep = t.ep;
+  state.resumePos = 0;
+  pushWatchUrl(state.slug, t.se, t.ep);
+  loadStream(t.se, t.ep);
+});
+nextBtn.addEventListener("click", () => {
+  const cur = findEpisodeIndex(state.playedSe, state.playedEp);
+  if (cur < 0 || cur >= state.episodes.length - 1) return;
+  const t = state.episodes[cur + 1];
+  state.nextPrefetched = null;
+  state.se = t.se; state.ep = t.ep;
+  state.resumePos = 0;
+  pushWatchUrl(state.slug, t.se, t.ep);
+  loadStream(t.se, t.ep);
+});
+
+/* --------- Fullscreen + PiP --------- */
+function toggleFs() {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  else stage.requestFullscreen?.().catch(() => {});
+}
+fsBtn.addEventListener("click", toggleFs);
+document.addEventListener("fullscreenchange", () => {
+  if (!document.fullscreenElement) showControls();
+});
+pipBtn.addEventListener("click", async () => {
+  try {
+    if (document.pictureInPictureElement) await document.exitPictureInPicture();
+    else await video.requestPictureInPicture?.();
+  } catch (e) { toast("PiP not available"); }
+});
+
+/* --------- Idle / auto-hide controls --------- */
+function scheduleIdle() {
+  cancelIdle();
+  if (video.paused) return;
+  state.idleTimer = setTimeout(() => {
+    stage.classList.add("idle");
+    topbar.classList.remove("show");
+    controls.classList.remove("show");
+  }, 3000);
+}
+function cancelIdle() {
+  if (state.idleTimer) { clearTimeout(state.idleTimer); state.idleTimer = null; }
+  stage.classList.remove("idle");
+}
+function showControls() {
+  topbar.classList.add("show");
+  controls.classList.add("show");
+  scheduleIdle();
+}
+stage.addEventListener("mousemove", () => {
+  showControls();
+});
+stage.addEventListener("touchstart", () => {
+  showControls();
+}, { passive: true });
+
+/* --------- Back button --------- */
+$("back").addEventListener("click", () => {
+  if (document.referrer && document.referrer.includes(location.host)) {
+    history.back();
+  } else {
+    location.href = "/";
+  }
+});
+
+/* --------- Keyboard shortcuts --------- */
+document.addEventListener("keydown", (e) => {
+  // Ignore when typing in an input
+  if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
+  if (boot.style.display !== "none" && boot.style.display !== "") {
+    if (e.key === "Escape") { /* nothing */ }
+    return;
+  }
+  showControls();
+  switch (e.key.toLowerCase()) {
+    case " ":
+    case "k":
+      e.preventDefault();
+      togglePlay();
+      break;
+    case "arrowleft":
+      e.preventDefault();
+      video.currentTime = Math.max(0, video.currentTime - 5);
+      toast("-5s", 800);
+      break;
+    case "arrowright":
+      e.preventDefault();
+      video.currentTime = Math.min(video.duration || 0, video.currentTime + 5);
+      toast("+5s", 800);
+      break;
+    case "j":
+      video.currentTime = Math.max(0, video.currentTime - 10);
+      toast("-10s", 800);
+      break;
+    case "l":
+      video.currentTime = Math.min(video.duration || 0, video.currentTime + 10);
+      toast("+10s", 800);
+      break;
+    case "arrowup":
+      e.preventDefault();
+      video.volume = Math.min(1, video.volume + 0.1);
+      volSlider.value = video.volume;
+      localStorage.setItem("mb.watchVol", video.volume);
+      toast(`Volume ${Math.round(video.volume * 100)}%`, 800);
+      break;
+    case "arrowdown":
+      e.preventDefault();
+      video.volume = Math.max(0, video.volume - 0.1);
+      volSlider.value = video.volume;
+      localStorage.setItem("mb.watchVol", video.volume);
+      toast(`Volume ${Math.round(video.volume * 100)}%`, 800);
+      break;
+    case "f":
+      toggleFs();
+      break;
+    case "m":
+      video.muted = !video.muted;
+      break;
+    case "n":
+      nextBtn.click();
+      break;
+    case "p":
+      prevBtn.click();
+      break;
+    case ",":
+      video.playbackRate = Math.max(0.25, video.playbackRate - 0.25);
+      toast(`Speed ${video.playbackRate}×`, 800);
+      break;
+    case ".":
+      video.playbackRate = Math.min(3, video.playbackRate + 0.25);
+      toast(`Speed ${video.playbackRate}×`, 800);
+      break;
+    case "c":
+      // Toggle subtitles
+      if (state.captions.length === 0) { toast("No subtitles"); break; }
+      const newIdx = state.subIdx >= 0 ? -1 : 0;
+      subSel.value = String(newIdx);
+      subSel.dispatchEvent(new Event("change"));
+      break;
+    case "escape":
+      if (document.fullscreenElement) document.exitFullscreen?.();
+      else if (document.pictureInPictureElement) document.exitPictureInPicture?.();
+      break;
+    default:
+      // 0-9 → jump to N*10%
+      if (e.key >= "0" && e.key <= "9") {
+        const pct = parseInt(e.key, 10) / 10;
+        if (video.duration) {
+          video.currentTime = video.duration * pct;
+          toast(`${Math.round(pct * 100)}%`, 800);
+        }
+      }
+  }
+});
+
+/* --------- Retry --------- */
+errRetry.addEventListener("click", () => {
+  hideError();
+  if (state.slug) {
+    loadStream(state.se, state.ep);
+  } else {
+    boot.style.display = "";
+    bootInput.focus();
+  }
+});
+
+/* --------- Initial route --------- */
+(async function init() {
+  // Bind all media events once on the original <video> element.
+  bindVideo(video);
+
+  const q = parseQuery();
+  // Update network pill live
+  const conn = navigator.connection;
+  if (conn) conn.addEventListener("change", () => {
+    const n = detectNetwork();
+    netPill.textContent = n.label;
+  });
+  if (q.slug) {
+    await openTitle(q.slug, q.se, q.ep);
+  } else if (q.q) {
+    bootInput.value = q.q;
+    boot.style.display = "";
+    bootInput.focus();
+  } else {
+    boot.style.display = "";
+    bootInput.focus();
+  }
+})();
+</script>
+</body>
+</html>

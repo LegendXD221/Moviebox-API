@@ -8,11 +8,7 @@ router = APIRouter()
 
 @router.get("/search")
 async def search(q: str = Query(..., min_length=1), page: int = 1, host: str = DEFAULT_HOST):
-    data = await upstream.bff_request(
-        "/subject/search", method="POST",
-        payload={"keyword": q, "page": page, "perPage": 20},
-        preferred_host=host,
-    )
+    data = await upstream.search_upstream(q, page, host)
     inner = data.get("data", {}) or {}
     raw = inner.get("items") or inner.get("list") or []
     items = [
@@ -31,11 +27,7 @@ async def search(q: str = Query(..., min_length=1), page: int = 1, host: str = D
 
 async def _enrich_suggestion(title: str, host: str) -> dict:
     try:
-        data = await upstream.bff_request(
-            "/subject/search", method="POST",
-            payload={"keyword": title, "page": 1, "perPage": 1},
-            preferred_host=host,
-        )
+        data = await upstream.search_upstream(title, 1, host)
         inner = data.get("data", {}) or {}
         raw = inner.get("items") or inner.get("list") or []
         if raw:
@@ -83,4 +75,4 @@ async def get_search_suggestions(
 
 @router.get("/detail/{slug}")
 async def get_movie_detail(slug: str, host: str = DEFAULT_HOST):
-    return await upstream.bff_request(f"/detail?detailPath={slug}", preferred_host=host)
+    return await upstream.get_detail(slug, host)

@@ -3,12 +3,36 @@ from env_loader import load_environment
 
 load_environment()
 
-API_VERSION = "2.9.1"
+API_VERSION = "3.0.0"
 
 PORT = int(os.environ.get("PORT", "8000"))
 BIND_HOST = os.environ.get("MOVIEBOX_BIND_HOST", "127.0.0.1")
-REQUEST_TIMEOUT = float(os.environ.get("REQUEST_TIMEOUT", "25"))
-DOMAIN_TTL = int(os.environ.get("DOMAIN_TTL", "300"))
+REQUEST_TIMEOUT = float(os.environ.get("REQUEST_TIMEOUT", "20"))
+CONNECT_TIMEOUT = float(os.environ.get("CONNECT_TIMEOUT", "8"))
+DOMAIN_TTL = int(os.environ.get("DOMAIN_TTL", "600"))
+
+# Cache TTLs (seconds). Tuned for the speed rewrite.
+HOME_CACHE_TTL = int(os.environ.get("HOME_CACHE_TTL", "600"))
+HOME_CACHE_MAX = int(os.environ.get("HOME_CACHE_MAX", "64"))
+STREAM_CACHE_TTL = int(os.environ.get("STREAM_CACHE_TTL", "120"))
+STREAM_CACHE_MAX = int(os.environ.get("STREAM_CACHE_MAX", "256"))
+DETAIL_CACHE_TTL = int(os.environ.get("DETAIL_CACHE_TTL", "300"))
+DETAIL_CACHE_MAX = int(os.environ.get("DETAIL_CACHE_MAX", "256"))
+SEARCH_CACHE_TTL = int(os.environ.get("SEARCH_CACHE_TTL", "90"))
+SEARCH_CACHE_MAX = int(os.environ.get("SEARCH_CACHE_MAX", "256"))
+CAPTION_CACHE_TTL = int(os.environ.get("CAPTION_CACHE_TTL", "600"))
+CAPTION_CACHE_MAX = int(os.environ.get("CAPTION_CACHE_MAX", "256"))
+
+# Connection pool sizing — heavier than before for concurrent streaming + API.
+POOL_MAX_CONNECTIONS = int(os.environ.get("POOL_MAX_CONNECTIONS", "200"))
+POOL_MAX_KEEPALIVE = int(os.environ.get("POOL_MAX_KEEPALIVE", "50"))
+POOL_KEEPALIVE_EXPIRY = float(os.environ.get("POOL_KEEPALIVE_EXPIRY", "60"))
+
+# Proxy stream chunk size (bytes). 1MB keeps latency low and CPU cheap.
+PROXY_CHUNK_SIZE = int(os.environ.get("PROXY_CHUNK_SIZE", str(1024 * 1024)))
+
+# Warmup at boot: prefetch token + player domain in the background.
+WARMUP_AT_BOOT = os.environ.get("WARMUP_AT_BOOT", "1") == "1"
 CORS_ORIGINS = [
     origin.strip().rstrip("/")
     for origin in os.environ.get("CORS_ORIGINS", "").split(",")
@@ -27,8 +51,9 @@ KNOWN_HOSTS = [
     ).split(",") if h.strip()
 ]
 
-PROVIDER_PROBE_INTERVAL = int(os.environ.get("PROVIDER_PROBE_INTERVAL", "60"))
-PROVIDER_PROBE_TIMEOUT = float(os.environ.get("PROVIDER_PROBE_TIMEOUT", "8"))
+PROVIDER_PROBE_INTERVAL = int(os.environ.get("PROVIDER_PROBE_INTERVAL", "30"))
+PROVIDER_PROBE_TIMEOUT = float(os.environ.get("PROVIDER_PROBE_TIMEOUT", "6"))
+PROVIDER_PROBE_CONCURRENCY = int(os.environ.get("PROVIDER_PROBE_CONCURRENCY", "3"))
 CIRCUIT_BREAKER_THRESHOLD = int(os.environ.get("CIRCUIT_BREAKER_THRESHOLD", "3"))
 CIRCUIT_BREAKER_SECONDS = int(os.environ.get("CIRCUIT_BREAKER_SECONDS", "60"))
 RETRY_BACKOFF = float(os.environ.get("RETRY_BACKOFF", "0.5"))
